@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "flacify"
+version = "1.0.0"
+description = "Cross-platform FLAC music downloader & metadata manager with Spotify/DuckDuckGo/YouTube search and Textual TUI"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Flacify Contributors" }]
+dependencies = [
+    "textual>=1.0.0",
+    "rich>=13.9.0",
+    "httpx>=0.28.0",
+    "mutagen>=1.47.0",
+    "pillow>=11.0.0",
+    "aiosqlite>=0.20.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "python-dotenv>=1.0.1",
+    "yt-dlp>=2025.1.1",
+    "numpy>=2.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "respx>=0.22.0",
+    "pyinstaller>=6.11.0",
+]
+
+[project.scripts]
+flacify = "flacify.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flacify"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/flacify/tui/styles.tcss" = "flacify/tui/styles.tcss"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["src"]

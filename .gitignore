@@ -1,0 +1,16 @@
+.venv/
+.env
+logs/
+data/
+Hudba/
+dist/
+build/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+*.part
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
