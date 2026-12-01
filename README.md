@@ -54,20 +54,28 @@ flowchart TD
 - **uv** (správce balíčků a prostředí)
 - **FFmpeg & FFprobe** dostupné v `PATH`
 
-### Instalace ze zdrojového kódu
+### Instalace ze zdrojového kódu a spuštění z libovolné složky
 
 ```bash
 git clone https://github.com/Sedly12322/flacify.git
 cd flacify
 uv sync --python 3.12 --group dev
-cp .env.example .env
+
+# Zpřístupnění příkazu `flacify` globálně v shellu (~/.local/bin):
+ln -sf "$(pwd)/.venv/bin/flacify" ~/.local/bin/flacify
+# nebo pomocí uv tool:
+# uv tool install --editable . --python 3.12
+
+# Globální konfigurace (platí odkudkoliv):
+mkdir -p ~/.config/flacify
+cp .env.example ~/.config/flacify/.env
 ```
 
 ---
 
 ## Konfigurace (`.env`)
 
-Zkopírujte `.env.example` do `.env` a doplňte API klíče:
+Aplikace načítá konfiguraci z `~/.config/flacify/.env` (případně přepíše lokálním `.env` v aktuálním adresáři):
 
 ```dotenv
 # Spotify Web API (https://developer.spotify.com/dashboard)
@@ -81,15 +89,15 @@ TIDAL_CLIENT_SECRET=
 TIDAL_ACCESS_TOKEN=
 
 # Stahování a ukládání
-OUTPUT_DIR=Hudba
+OUTPUT_DIR=~/Hudba
 MAX_CONCURRENT_DOWNLOADS=3
 PREFERRED_SOURCE=deezer
 AUTO_YTDLP_FALLBACK=false
 AUTO_EXPORT_M3U=true
 
 # Databáze a logy
-DB_PATH=data/flacify.db
-LOG_FILE=logs/flacify.log
+DB_PATH=~/.local/share/flacify/flacify.db
+LOG_FILE=~/.local/share/flacify/logs/flacify.log
 LOG_LEVEL=INFO
 ```
 
@@ -97,12 +105,12 @@ LOG_LEVEL=INFO
 
 ## Použití TUI (Textual)
 
-Spusťte interaktivní terminálové rozhraní:
+Po instalaci do `PATH` spusťte odkudkoliv ze shellu:
 
 ```bash
-uv run --python 3.12 flacify
+flacify
 # nebo explicitně:
-uv run --python 3.12 flacify tui
+flacify tui
 ```
 
 ### Záložky a klávesové zkratky

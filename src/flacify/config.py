@@ -13,7 +13,7 @@ class Settings(BaseSettings):
     """Flacify settings loaded from `.env` and environment variables."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(Path.home() / ".config" / "flacify" / ".env", ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -33,20 +33,24 @@ class Settings(BaseSettings):
     tidal_custom_flac_url: str = ""
 
     # Download & Storage
-    output_dir: Path = Path("Hudba")
+    output_dir: Path = Field(default_factory=lambda: Path.home() / "Hudba")
     max_concurrent_downloads: int = Field(default=3, ge=1, le=5)
     preferred_source: Literal["deezer", "tidal", "yt-dlp"] = "deezer"
     auto_ytdlp_fallback: bool = False
     auto_export_m3u: bool = True
 
     # Database & Logging
-    db_path: Path = Path("data/flacify.db")
-    log_file: Path = Path("logs/flacify.log")
+    db_path: Path = Field(
+        default_factory=lambda: Path.home() / ".local" / "share" / "flacify" / "flacify.db"
+    )
+    log_file: Path = Field(
+        default_factory=lambda: Path.home() / ".local" / "share" / "flacify" / "logs" / "flacify.log"
+    )
     log_level: str = "INFO"
 
-    @field_validator("output_dir", mode="before")
+    @field_validator("output_dir", "db_path", "log_file", mode="before")
     @classmethod
-    def _expand_output_dir(cls, value: str | Path) -> Path:
+    def _expand_user_paths(cls, value: str | Path) -> Path:
         return Path(value).expanduser()
 
     @field_validator("preferred_source", mode="before")
