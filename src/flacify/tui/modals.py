@@ -12,7 +12,12 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, DirectoryTree, Input, Label, Static
 
-from flacify.tui.cover_art import get_cover_info, render_cover_art
+from flacify.tui.cover_art import get_cover_info
+from flacify.tui.image_widget import (
+    AlbumCoverWidget,
+    get_graphics_protocol_label,
+    open_cover_externally,
+)
 
 
 class DirOnlyTree(DirectoryTree):
@@ -118,7 +123,11 @@ class CoverZoomModal(ModalScreen[None]):
         info = get_cover_info(self.image_bytes)
         res_info = f"{info[0]}×{info[1]} {info[2]}" if info else "Bez obrázku"
         year_part = f" ({self.year})" if self.year else ""
-        caption = f"[bold cyan]{self.album}[/bold cyan] — {self.artist}{year_part} • {res_info}"
+        gfx_label = get_graphics_protocol_label()
+        caption = (
+            f"[bold cyan]{self.album}[/bold cyan] — {self.artist}{year_part} • "
+            f"{res_info} • {gfx_label}"
+        )
 
         # Clamp size cleanly to terminal viewport without line wrapping
         term_w = self.app.size.width if self.app else 120
@@ -127,19 +136,33 @@ class CoverZoomModal(ModalScreen[None]):
         art_h = min(18, max(10, term_h - 16))
 
         with Vertical(id="cover-modal-box"):
-            yield Static(
-                render_cover_art(
-                    self.image_bytes,
-                    width=art_w,
-                    height=art_h,
-                    title=self.album[:40],
-                    subtitle=res_info,
-                    framed=True,
-                ),
+            cover_widget = AlbumCoverWidget(
+                width=art_w,
+                height=art_h,
+                framed=True,
                 id="cover-zoom-art",
             )
+            cover_widget.set_cover(
+                self.image_bytes,
+                title=self.album[:40],
+                subtitle=res_info,
+            )
+            yield cover_widget
             yield Static(caption, id="cover-zoom-caption")
-            yield Button("Zavřít [Esc]", id="cover-zoom-close-btn", variant="primary")
+            with Horizontal(classes="modal-actions"):
+                if self.image_bytes:
+                    yield Button("Otevřít v prohlížeči", id="cover-open-ext-btn")
+                yield Button("Zavřít [Esc]", id="cover-zoom-close-btn", variant="primary")
+
+    @on(Button.Pressed, "#cover-open-ext-btn")
+    def _open_external(self) -> None:
+        if not self.image_bytes:
+            return
+        try:
+            saved = open_cover_externally(self.image_bytes, title=f"{self.artist}-{self.album}")
+            self.app.notify(f"Otevřeno externě: {saved.name}", severity="information")
+        except Exception as exc:
+            self.app.notify(f"Nepodařilo se otevřít prohlížeč obrázků: {exc}", severity="warning")
 
     @on(Button.Pressed, "#cover-zoom-close-btn")
     def action_close(self) -> None:

@@ -126,6 +126,16 @@ TabPane {
     margin-right: 2;
 }
 
+.cover-hd-image {
+    width: 1fr;
+    height: 1fr;
+}
+
+.cover-fallback-static {
+    width: auto;
+    height: auto;
+}
+
 #album-meta {
     width: 1fr;
     height: auto;
@@ -338,7 +348,7 @@ FolderPickerModal, CoverZoomModal {
 
 #cover-zoom-art {
     width: 48;
-    height: auto;
+    height: 20;
     margin-bottom: 1;
 }
 

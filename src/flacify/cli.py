@@ -386,6 +386,9 @@ def main(argv: list[str] | None = None) -> int:
 
     cmd = args.command or "tui"
     if cmd == "tui":
+        from flacify.tui.image_widget import init_terminal_graphics
+
+        init_terminal_graphics()
         from flacify.tui.app import FlacifyApp
 
         FlacifyApp(settings=settings).run()

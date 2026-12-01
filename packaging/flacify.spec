@@ -10,6 +10,7 @@ datas += collect_data_files("textual")
 
 hiddenimports = (
     collect_submodules("textual")
+    + collect_submodules("textual_image")
     + collect_submodules("mutagen")
     + collect_submodules("yt_dlp")
     + ["aiosqlite", "pydantic_settings", "numpy"]

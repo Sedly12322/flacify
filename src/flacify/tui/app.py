@@ -43,7 +43,8 @@ from flacify.providers.musicbrainz import MusicBrainzProvider
 from flacify.providers.spotify import SpotifyClient
 from flacify.providers.tidal import TidalProvider
 from flacify.providers.ytdlp_provider import YtDlpProvider
-from flacify.tui.cover_art import get_cover_info, render_cover_art
+from flacify.tui.cover_art import get_cover_info
+from flacify.tui.image_widget import AlbumCoverWidget, get_graphics_protocol_label
 from flacify.tui.modals import CoverZoomModal, FolderPickerModal
 from flacify.tui.spectrogram import render_spectrogram
 
@@ -181,8 +182,10 @@ class FlacifyApp(App[None]):
                     with Vertical(id="detail-pane"):
                         yield Label("Detail alba & Tracklist", classes="pane-title")
                         with Horizontal(id="album-header"):
-                            yield Static(
-                                render_cover_art(None, width=30, height=15, framed=True),
+                            yield AlbumCoverWidget(
+                                width=30,
+                                height=15,
+                                framed=True,
                                 id="cover-art",
                             )
                             yield Static(
@@ -712,23 +715,19 @@ class FlacifyApp(App[None]):
 
         cover_info = get_cover_info(cover_bytes)
         res_line = f"{cover_info[0]}×{cover_info[1]} {cover_info[2]}" if cover_info else "Bez obrázku"
+        gfx_label = get_graphics_protocol_label()
         meta_text = (
             f"[bold cyan]{album.title}[/bold cyan]\n"
             f"Umělec: [bold]{album.artist}[/bold]\n"
             f"Rok vydání: {album.resolved_year or 'Neznámý'}\n"
             f"Počet skladeb: {album.total_tracks or len(album.tracks)}\n"
             f"Zdroj metadat: {album.source.value}\n"
-            f"Obal alba: [green]{res_line}[/green]"
+            f"Obal alba: [green]{res_line}[/green] • [dim]{gfx_label}[/dim]"
         )
         self.query_one("#album-meta", Static).update(meta_text)
-        self.query_one("#cover-art", Static).update(
-            render_cover_art(
-                cover_bytes,
-                width=30,
-                height=15,
-                subtitle=res_line,
-                framed=True,
-            )
+        self.query_one("#cover-art", AlbumCoverWidget).set_cover(
+            cover_bytes,
+            subtitle=res_line,
         )
 
     @on(Button.Pressed, "#zoom-cover-btn")

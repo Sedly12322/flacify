@@ -22,6 +22,7 @@ dependencies = [
     "python-dotenv>=1.0.1",
     "yt-dlp>=2025.1.1",
     "numpy>=2.0.0",
+    "textual-image>=0.8.0",
 ]
 
 [dependency-groups]

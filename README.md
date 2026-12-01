@@ -115,7 +115,7 @@ flacify tui
 ```
 
 ### Záložky a klávesové zkratky
-- **Vyhledávání:** Zadání dotazu (Album / Skladba / Umělec), rychlý výběr vyhledávače metadat (**Multi (iTunes + Deezer + MusicBrainz)**, **iTunes / Apple Music**, **MusicBrainz**, **Deezer**, **Spotify**, **YouTube / yt-dlp**, **DuckDuckGo**), lišta **Kam stáhnout** s interaktivním výběrem složky (`Vybrat složku…`), rychlou předvolbou (`~/Hudba`) a živým náhledem přesné cílové cesty (`Cíl uložení: ...`), vylepšený zarámovaný true-color náhled obalu alba s doostřením a zvětšením (`v`), tracklist a tlačítka *Stáhnout album*, *Stáhnout skladbu*, *Zvětšit obal [v]*, *Exportovat odkazy*.
+- **Vyhledávání:** Zadání dotazu (Album / Skladba / Umělec), rychlý výběr vyhledávače metadat (**Multi (iTunes + Deezer + MusicBrainz)**, **iTunes / Apple Music**, **MusicBrainz**, **Deezer**, **Spotify**, **YouTube / yt-dlp**, **DuckDuckGo**), lišta **Kam stáhnout** s interaktivním výběrem složky (`Vybrat složku…`), rychlou předvolbou (`~/Hudba`) a živým náhledem přesné cílové cesty (`Cíl uložení: ...`), **plnorozlišovací pixelový náhled obalu alba** (automaticky přes **Kitty Graphics Protocol / TGP** nebo **Sixel**, s plynulým fallbackem na Unicode půlbloky v terminálech bez grafiky), zvětšení (`v`) včetně tlačítka **Otevřít v prohlížeči**, tracklist a tlačítka *Stáhnout album*, *Stáhnout skladbu*, *Zvětšit obal [v]*, *Exportovat odkazy*.
 - **Fronta:** Průběh každé skladby, souhrnný banner (`Staženo X/Y skladeb ve FLAC kvalitě`), přímý přechod do *FLAC Checker* pro ověření staženého souboru, ovládání zkratkami:
   - `v` — Zvětšit obal alba (modal náhled)
   - `p` — Pozastavit vybranou položku
