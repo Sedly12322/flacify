@@ -1,0 +1,243 @@
+"""Tests for ITunesProvider, MusicBrainzProvider, and Multi-Search aggregation."""
+
+import httpx
+import respx
+
+from flacify.core.search_service import SearchService
+from flacify.models import Album, SearchResult, SourceType
+from flacify.providers.deezer import DeezerProvider
+from flacify.providers.duckduckgo import DuckDuckGoProvider
+from flacify.providers.itunes import ITunesProvider
+from flacify.providers.musicbrainz import MusicBrainzProvider
+from flacify.providers.ytdlp_provider import YtDlpProvider
+
+
+@respx.mock
+async def test_itunes_provider_search_and_get_album():
+    respx.get("https://itunes.apple.com/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "collectionId": 1065973699,
+                        "collectionName": "The Dark Side of the Moon",
+                        "artistName": "Pink Floyd",
+                        "releaseDate": "1973-03-01T08:00:00Z",
+                        "trackCount": 10,
+                        "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg",
+                        "collectionViewUrl": "https://music.apple.com/album/1065973699",
+                    }
+                ]
+            },
+        )
+    )
+    respx.get("https://itunes.apple.com/lookup").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "results": [
+                    {
+                        "wrapperType": "collection",
+                        "collectionId": 1065973699,
+                        "collectionName": "The Dark Side of the Moon",
+                        "artistName": "Pink Floyd",
+                        "releaseDate": "1973-03-01T08:00:00Z",
+                        "trackCount": 2,
+                        "artworkUrl100": "https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg",
+                    },
+                    {
+                        "wrapperType": "track",
+                        "trackId": 1,
+                        "trackName": "Speak to Me",
+                        "artistName": "Pink Floyd",
+                        "collectionName": "The Dark Side of the Moon",
+                        "trackNumber": 1,
+                        "discNumber": 1,
+                        "trackTimeMillis": 90000,
+                    },
+                    {
+                        "wrapperType": "track",
+                        "trackId": 2,
+                        "trackName": "Breathe",
+                        "artistName": "Pink Floyd",
+                        "collectionName": "The Dark Side of the Moon",
+                        "trackNumber": 2,
+                        "discNumber": 1,
+                        "trackTimeMillis": 163000,
+                    },
+                ]
+            },
+        )
+    )
+
+    itunes = ITunesProvider()
+    try:
+        res = await itunes.search("Pink Floyd The Dark Side of the Moon")
+        assert res.source == SourceType.ITUNES
+        assert len(res.albums) == 1
+        assert res.albums[0].resolved_year == "1973"
+        assert res.albums[0].cover_url.endswith("/1000x1000bb.jpg")
+
+        full = await itunes.get_album("1065973699")
+        assert len(full.tracks) == 2
+        assert full.tracks[1].title == "Breathe"
+        assert full.tracks[1].duration_s == 163
+    finally:
+        await itunes.close()
+
+
+@respx.mock
+async def test_musicbrainz_provider_search_and_get_album():
+    respx.get("https://musicbrainz.org/ws/2/release").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "releases": [
+                    {
+                        "id": "mb-dsotm-1",
+                        "title": "The Dark Side of the Moon",
+                        "date": "1973-03-24",
+                        "track-count": 10,
+                        "artist-credit": [{"name": "Pink Floyd"}],
+                    }
+                ]
+            },
+        )
+    )
+    respx.get("https://musicbrainz.org/ws/2/release/mb-dsotm-1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "mb-dsotm-1",
+                "title": "The Dark Side of the Moon",
+                "date": "1973-03-24",
+                "artist-credit": [{"name": "Pink Floyd"}],
+                "media": [
+                    {
+                        "position": 1,
+                        "tracks": [
+                            {
+                                "id": "tr1",
+                                "position": 1,
+                                "title": "Speak to Me",
+                                "length": 90000,
+                                "recording": {"id": "rec1", "isrcs": ["GBN9Y1100076"]},
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+    )
+
+    mb = MusicBrainzProvider()
+    try:
+        res = await mb.search("Pink Floyd The Dark Side of the Moon")
+        assert res.source == SourceType.MUSICBRAINZ
+        assert len(res.albums) == 1
+        assert res.albums[0].resolved_year == "1973"
+        assert res.albums[0].cover_url == "https://coverartarchive.org/release/mb-dsotm-1/front-500"
+
+        full = await mb.get_album("mb-dsotm-1")
+        assert len(full.tracks) == 1
+        assert full.tracks[0].isrc == "GBN9Y1100076"
+        assert full.tracks[0].duration_s == 90
+    finally:
+        await mb.close()
+
+
+async def test_search_service_multi_merges_and_selects_explicit_provider():
+    class StubITunes(ITunesProvider):
+        async def search(self, query: str, search_type: str = "album", limit: int = 20):
+            return SearchResult(
+                query=query,
+                search_type=search_type,
+                source=SourceType.ITUNES,
+                albums=[
+                    Album(
+                        id="it1",
+                        title="The Dark Side of the Moon",
+                        artist="Pink Floyd",
+                        year="1973",
+                        total_tracks=10,
+                        cover_url="https://itunes.example/1000x1000bb.jpg",
+                        source=SourceType.ITUNES,
+                    )
+                ],
+            )
+
+    class StubDeezer(DeezerProvider):
+        async def search(self, query: str, search_type: str = "album", limit: int = 20):
+            return SearchResult(
+                query=query,
+                search_type=search_type,
+                source=SourceType.DEEZER,
+                albums=[
+                    Album(
+                        id="dz1",
+                        title="The Dark Side of the Moon",
+                        artist="Pink Floyd",
+                        year=None,
+                        total_tracks=10,
+                        source=SourceType.DEEZER,
+                    ),
+                    Album(
+                        id="dz2",
+                        title="Wish You Were Here",
+                        artist="Pink Floyd",
+                        year="1975",
+                        total_tracks=5,
+                        source=SourceType.DEEZER,
+                    ),
+                ],
+            )
+
+    class StubMB(MusicBrainzProvider):
+        async def search(self, query: str, search_type: str = "album", limit: int = 20):
+            return SearchResult(
+                query=query,
+                search_type=search_type,
+                source=SourceType.MUSICBRAINZ,
+                albums=[
+                    Album(
+                        id="mb1",
+                        title="The Dark Side of the Moon",
+                        artist="Pink Floyd",
+                        year="1973",
+                        total_tracks=10,
+                        source=SourceType.MUSICBRAINZ,
+                    )
+                ],
+            )
+
+    it = StubITunes()
+    dz = StubDeezer()
+    mb = StubMB()
+    ddg = DuckDuckGoProvider()
+    svc = SearchService(
+        spotify=None,
+        deezer=dz,
+        ytdlp=YtDlpProvider(),
+        duckduckgo=ddg,
+        itunes=it,
+        musicbrainz=mb,
+        default_provider="multi",
+    )
+    try:
+        multi = await svc.search("Pink Floyd")
+        assert multi.source == SourceType.MULTI
+        assert len(multi.albums) == 2
+        # Deduplicated DSOTM keeps higher-priority iTunes record + year + HD cover
+        assert multi.albums[0].title == "The Dark Side of the Moon"
+        assert multi.albums[0].source == SourceType.ITUNES
+        assert multi.albums[0].resolved_year == "1973"
+
+        only_mb = await svc.search("Pink Floyd", provider="musicbrainz")
+        assert only_mb.source == SourceType.MUSICBRAINZ
+        assert only_mb.albums[0].id == "mb1"
+    finally:
+        await it.close()
+        await dz.close()
+        await mb.close()
+        await ddg.close()

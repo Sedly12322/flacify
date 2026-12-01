@@ -92,6 +92,7 @@ TIDAL_ACCESS_TOKEN=
 OUTPUT_DIR=~/Hudba
 MAX_CONCURRENT_DOWNLOADS=3
 PREFERRED_SOURCE=deezer
+SEARCH_PROVIDER=multi
 AUTO_YTDLP_FALLBACK=false
 AUTO_EXPORT_M3U=true
 
@@ -114,7 +115,7 @@ flacify tui
 ```
 
 ### Záložky a klávesové zkratky
-- **Vyhledávání:** Zadání dotazu (Album / Skladba / Umělec), lišta **Kam stáhnout** s interaktivním výběrem složky (`Vybrat složku…`), rychlou předvolbou (`~/Hudba`) a živým náhledem přesné cílové cesty (`Cíl uložení: ...`), vylepšený zarámovaný true-color náhled obalu alba s doostřením a zvětšením (`v`), tracklist a tlačítka *Stáhnout album*, *Stáhnout skladbu*, *Zvětšit obal [v]*, *Exportovat odkazy*.
+- **Vyhledávání:** Zadání dotazu (Album / Skladba / Umělec), rychlý výběr vyhledávače metadat (**Multi (iTunes + Deezer + MusicBrainz)**, **iTunes / Apple Music**, **MusicBrainz**, **Deezer**, **Spotify**, **YouTube / yt-dlp**, **DuckDuckGo**), lišta **Kam stáhnout** s interaktivním výběrem složky (`Vybrat složku…`), rychlou předvolbou (`~/Hudba`) a živým náhledem přesné cílové cesty (`Cíl uložení: ...`), vylepšený zarámovaný true-color náhled obalu alba s doostřením a zvětšením (`v`), tracklist a tlačítka *Stáhnout album*, *Stáhnout skladbu*, *Zvětšit obal [v]*, *Exportovat odkazy*.
 - **Fronta:** Průběh každé skladby, souhrnný banner (`Staženo X/Y skladeb ve FLAC kvalitě`), přímý přechod do *FLAC Checker* pro ověření staženého souboru, ovládání zkratkami:
   - `v` — Zvětšit obal alba (modal náhled)
   - `p` — Pozastavit vybranou položku
@@ -126,7 +127,7 @@ flacify tui
   - `x` — Vyčistit dokončené položky
   - `q` — Ukončit aplikaci
 - **FLAC Checker:** Spektrální analýza (STFT pomocí `numpy` + `ffmpeg`) pro odhalení falešných transkódů z MP3/AAC, zobrazení frekvenčního ořezu (Cutoff vs Nyquist), Peak/RMS/Clipping, tagů, obalu, vykreslení barevného **spektrogramu** přímo v TUI a možnost uložení vysokorozlišovacího PNG spektrogramu (`Uložit PNG`).
-- **Nastavení:** Výběr výstupní složky (včetně dialogu `Vybrat…`), počet paralelních downloadů (1–5), preferovaný zdroj (`deezer` / `tidal` / `yt-dlp`), přepínače auto-fallbacku a auto-exportu `.m3u` + přehled historie stažených skladeb.
+- **Nastavení:** Výběr výstupní složky (včetně dialogu `Vybrat…`), **Vyhledávač metadat** (`multi` / `itunes` / `musicbrainz` / `deezer` / `spotify` / `yt-dlp` / `duckduckgo`), počet paralelních downloadů (1–5), preferovaný zdroj audia (`deezer` / `tidal` / `yt-dlp`), přepínače auto-fallbacku a auto-exportu `.m3u` + přehled historie stažených skladeb.
 
 ### Náhledy TUI (SVG z Textual pilot testu)
 
@@ -141,7 +142,8 @@ flacify tui
 ### 1. Vyhledávání alba (`flacify search`)
 
 ```bash
-uv run --python 3.12 flacify search "Pink Floyd The Dark Side of the Moon" --limit 3
+flacify search "Pink Floyd The Dark Side of the Moon" --provider multi --limit 5
+# nebo konkrétní vyhledávač: --provider itunes / musicbrainz / deezer / spotify
 ```
 
 Skutečný terminálový výstup:

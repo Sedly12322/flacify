@@ -38,6 +38,8 @@ from flacify.db.repository import SQLiteRepository
 from flacify.models import Album, DownloadStatus, QueueItem, SearchResult, Track
 from flacify.providers.deezer import DeezerProvider
 from flacify.providers.duckduckgo import DuckDuckGoProvider
+from flacify.providers.itunes import ITunesProvider
+from flacify.providers.musicbrainz import MusicBrainzProvider
 from flacify.providers.spotify import SpotifyClient
 from flacify.providers.tidal import TidalProvider
 from flacify.providers.ytdlp_provider import YtDlpProvider
@@ -74,7 +76,7 @@ class FlacifyApp(App[None]):
     """Flacify Textual TUI with Search, Queue, FLAC Checker, and Settings tabs."""
 
     TITLE = "Flacify — FLAC Hudební Manager"
-    SUB_TITLE = "16-bit / 44.1 kHz FLAC • Spotify / Deezer / Tidal / yt-dlp"
+    SUB_TITLE = "16-bit / 44.1 kHz FLAC • Multi / iTunes / MusicBrainz / Deezer / Spotify"
     CSS_PATH = "styles.tcss"
 
     BINDINGS = [
@@ -137,6 +139,20 @@ class FlacifyApp(App[None]):
                         [("Album", "album"), ("Skladba", "track"), ("Umělec", "artist")],
                         value="album",
                         id="search-type",
+                        allow_blank=False,
+                    )
+                    yield Select(
+                        [
+                            ("Multi (Vše)", "multi"),
+                            ("iTunes / Apple", "itunes"),
+                            ("MusicBrainz", "musicbrainz"),
+                            ("Deezer", "deezer"),
+                            ("Spotify", "spotify"),
+                            ("YouTube", "yt-dlp"),
+                            ("DuckDuckGo", "duckduckgo"),
+                        ],
+                        value=self.settings.search_provider,
+                        id="search-provider",
                         allow_blank=False,
                     )
                     yield Button("Hledat", id="search-btn", variant="primary")
@@ -252,6 +268,23 @@ class FlacifyApp(App[None]):
                             classes="setting-input",
                         )
                     with Horizontal(classes="setting-row"):
+                        yield Label("Vyhledávač metadat:", classes="setting-label")
+                        yield Select(
+                            [
+                                ("Multi (iTunes + Deezer + MusicBrainz)", "multi"),
+                                ("iTunes / Apple Music (HD obaly, roky)", "itunes"),
+                                ("MusicBrainz (přesné edice & ISRC)", "musicbrainz"),
+                                ("Deezer (katalog bez klíčů)", "deezer"),
+                                ("Spotify Web API", "spotify"),
+                                ("YouTube / yt-dlp", "yt-dlp"),
+                                ("DuckDuckGo", "duckduckgo"),
+                            ],
+                            value=self.settings.search_provider,
+                            id="setting-search-provider",
+                            allow_blank=False,
+                            classes="setting-input",
+                        )
+                    with Horizontal(classes="setting-row"):
                         yield Label("Preferovaný zdroj:", classes="setting-label")
                         yield Select(
                             [("Deezer", "deezer"), ("Tidal", "tidal"), ("yt-dlp", "yt-dlp")],
@@ -334,6 +367,8 @@ class FlacifyApp(App[None]):
             self.settings.max_concurrent_downloads = int(overrides["max_concurrent_downloads"])
         if "preferred_source" in overrides:
             self.settings.preferred_source = str(overrides["preferred_source"])
+        if "search_provider" in overrides:
+            self.settings.search_provider = str(overrides["search_provider"])
         if "auto_ytdlp_fallback" in overrides:
             self.settings.auto_ytdlp_fallback = bool(overrides["auto_ytdlp_fallback"])
         if "auto_export_m3u" in overrides:
@@ -354,9 +389,11 @@ class FlacifyApp(App[None]):
                 access_token=self.settings.tidal_access_token,
                 custom_flac_url=self.settings.tidal_custom_flac_url,
             )
+            itunes = ITunesProvider()
+            musicbrainz = MusicBrainzProvider()
             ytdlp = YtDlpProvider()
             ddg = DuckDuckGoProvider()
-            self._owned_clients.extend([spotify, deezer, tidal, ddg])
+            self._owned_clients.extend([spotify, deezer, tidal, itunes, musicbrainz, ddg])
 
             if self.search_service is None:
                 self.search_service = SearchService(
@@ -364,7 +401,10 @@ class FlacifyApp(App[None]):
                     deezer=deezer,
                     ytdlp=ytdlp,
                     duckduckgo=ddg,
+                    itunes=itunes,
+                    musicbrainz=musicbrainz,
                     repo=self.repo,
+                    default_provider=self.settings.search_provider,
                 )
             if self.downloader is None:
                 self.downloader = DownloadManager(
@@ -422,6 +462,8 @@ class FlacifyApp(App[None]):
         self.query_one("#setting-max-concurrent", Input).value = str(
             self.settings.max_concurrent_downloads
         )
+        self.query_one("#search-provider", Select).value = self.settings.search_provider
+        self.query_one("#setting-search-provider", Select).value = self.settings.search_provider
         self.query_one("#setting-source", Select).value = self.settings.preferred_source
         self.query_one("#setting-auto-ytdlp", Switch).value = self.settings.auto_ytdlp_fallback
         self.query_one("#setting-auto-m3u", Switch).value = self.settings.auto_export_m3u
@@ -553,6 +595,18 @@ class FlacifyApp(App[None]):
     async def _handle_search_click(self) -> None:
         await self._perform_search()
 
+    @on(Select.Changed, "#search-provider")
+    def _on_search_provider_changed(self, event: Select.Changed) -> None:
+        if event.value is None:
+            return
+        prov = str(event.value)
+        self.settings.search_provider = prov  # type: ignore[assignment]
+        if self.search_service is not None:
+            self.search_service.default_provider = prov
+        setting_sel = self.query_one("#setting-search-provider", Select)
+        if setting_sel.value != prov:
+            setting_sel.value = prov
+
     async def _perform_search(self) -> None:
         if self.search_service is None:
             return
@@ -561,9 +615,16 @@ class FlacifyApp(App[None]):
             self.query_one("#search-status", Static).update("Zadejte prosím hledaný výraz.")
             return
         search_type = str(self.query_one("#search-type", Select).value or "album")
-        self.query_one("#search-status", Static).update(f"Hledám '{query}'...")
+        search_provider = str(
+            self.query_one("#search-provider", Select).value or self.settings.search_provider
+        )
+        self.query_one("#search-status", Static).update(
+            f"Hledám '{query}' ({search_provider})..."
+        )
 
-        result = await self.search_service.search(query, search_type=search_type, limit=20)
+        result = await self.search_service.search(
+            query, search_type=search_type, limit=20, provider=search_provider
+        )
         self._last_result = result
         self._populate_search_results(result)
 
@@ -580,7 +641,7 @@ class FlacifyApp(App[None]):
                     alb.artist[:20],
                     alb.resolved_year or "-",
                     str(alb.total_tracks or len(alb.tracks) or "?"),
-                    result.source.value,
+                    alb.source.value,
                 )
         elif result.tracks:
             virtual = Album(
@@ -986,14 +1047,23 @@ class FlacifyApp(App[None]):
         except ValueError:
             max_conc = 3
         source = str(self.query_one("#setting-source", Select).value or "deezer")
+        search_provider = str(
+            self.query_one("#setting-search-provider", Select).value or "multi"
+        )
         auto_yt = bool(self.query_one("#setting-auto-ytdlp", Switch).value)
         auto_m3u = bool(self.query_one("#setting-auto-m3u", Switch).value)
 
         await self._apply_output_dir(Path(out_dir_str), persist=False)
         self.settings.max_concurrent_downloads = max_conc
         self.settings.preferred_source = source  # type: ignore[assignment]
+        self.settings.search_provider = search_provider  # type: ignore[assignment]
         self.settings.auto_ytdlp_fallback = auto_yt
         self.settings.auto_export_m3u = auto_m3u
+        if self.search_service is not None:
+            self.search_service.default_provider = search_provider
+        search_sel = self.query_one("#search-provider", Select)
+        if search_sel.value != search_provider:
+            search_sel.value = search_provider
         if self.downloader:
             self.downloader.set_max_concurrent(max_conc)
 
@@ -1001,6 +1071,7 @@ class FlacifyApp(App[None]):
             await self.repo.save_setting("output_dir", str(self.settings.output_dir))
             await self.repo.save_setting("max_concurrent_downloads", max_conc)
             await self.repo.save_setting("preferred_source", source)
+            await self.repo.save_setting("search_provider", search_provider)
             await self.repo.save_setting("auto_ytdlp_fallback", auto_yt)
             await self.repo.save_setting("auto_export_m3u", auto_m3u)
 

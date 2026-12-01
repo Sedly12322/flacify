@@ -1,25 +1,136 @@
-"""Unified SearchService orchestrating Spotify primary search with fallback chain and caching."""
+"""Unified multi-engine SearchService with iTunes, MusicBrainz, Deezer, Spotify, yt-dlp, and DuckDuckGo."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
+from flacify.core.paths import normalize_for_dedup
 from flacify.db.repository import SQLiteRepository
-from flacify.models import Album, SearchResult, SourceType
+from flacify.models import Album, Artist, SearchResult, SourceType, Track
 from flacify.providers.deezer import DeezerProvider
 from flacify.providers.duckduckgo import DuckDuckGoProvider
+from flacify.providers.itunes import ITunesProvider
+from flacify.providers.musicbrainz import MusicBrainzProvider
 from flacify.providers.spotify import SpotifyClient
 from flacify.providers.ytdlp_provider import YtDlpProvider
 
 logger = logging.getLogger(__name__)
+
+_PROVIDER_PRIORITY: dict[SourceType, int] = {
+    SourceType.SPOTIFY: 4,
+    SourceType.ITUNES: 3,
+    SourceType.DEEZER: 2,
+    SourceType.MUSICBRAINZ: 1,
+    SourceType.YTDLP: 0,
+    SourceType.DUCKDUCKGO: 0,
+}
 
 
 def _has_results(res: SearchResult) -> bool:
     return bool(res.albums or res.tracks or res.artists)
 
 
+def _merge_album(primary: Album, secondary: Album) -> Album:
+    """Enrich primary album with missing metadata from secondary provider."""
+    keep_primary = _PROVIDER_PRIORITY.get(primary.source, 0) >= _PROVIDER_PRIORITY.get(
+        secondary.source, 0
+    )
+    winner = primary.model_copy() if keep_primary else secondary.model_copy()
+    donor = secondary if keep_primary else primary
+
+    if not winner.year and donor.year:
+        winner.year = donor.year
+    if not winner.release_date and donor.release_date:
+        winner.release_date = donor.release_date
+    if not winner.cover_url and donor.cover_url:
+        winner.cover_url = donor.cover_url
+    elif (
+        winner.source == SourceType.DEEZER
+        and donor.source == SourceType.ITUNES
+        and donor.cover_url
+    ):
+        winner.cover_url = donor.cover_url
+    if donor.total_tracks > winner.total_tracks:
+        winner.total_tracks = donor.total_tracks
+    if not winner.tracks and donor.tracks:
+        winner.tracks = donor.tracks
+    return winner
+
+
+def _merge_multi_results(
+    query: str,
+    search_type: str,
+    results: list[SearchResult],
+    limit: int,
+    warnings: list[str],
+) -> SearchResult:
+    """Merge and deduplicate results from multiple catalog providers."""
+    album_map: dict[tuple[str, str], Album] = {}
+    album_hits: dict[tuple[str, str], int] = {}
+    track_map: dict[tuple[str, str], Track] = {}
+    artist_map: dict[str, Artist] = {}
+    active_sources: list[str] = []
+
+    for res in results:
+        if not _has_results(res):
+            continue
+        active_sources.append(res.source.value)
+        for alb in res.albums:
+            key = (normalize_for_dedup(alb.artist), normalize_for_dedup(alb.title))
+            if key in album_map:
+                album_map[key] = _merge_album(album_map[key], alb)
+                album_hits[key] += 1
+            else:
+                album_map[key] = alb
+                album_hits[key] = 1
+        for trk in res.tracks:
+            tkey = (normalize_for_dedup(trk.artist), normalize_for_dedup(trk.title))
+            if tkey not in track_map:
+                track_map[tkey] = trk
+        for art in res.artists:
+            akey = normalize_for_dedup(art.name)
+            if akey not in artist_map:
+                artist_map[akey] = art
+
+    query_tokens = {
+        tok
+        for tok in (normalize_for_dedup(w) for w in query.split())
+        if len(tok) >= 2
+    }
+
+    def _score(key: tuple[str, str]) -> tuple[int, int, int]:
+        alb = album_map[key]
+        haystack = f"{alb.artist} {alb.title}".lower()
+        norm_hay = normalize_for_dedup(haystack)
+        token_hits = sum(1 for tok in query_tokens if tok in norm_hay)
+        return (token_hits, album_hits[key], _PROVIDER_PRIORITY.get(alb.source, 0))
+
+    # Sort albums by query relevance, cross-provider consensus, and metadata quality
+    sorted_keys = sorted(album_map.keys(), key=_score, reverse=True)
+    merged_albums = [album_map[k] for k in sorted_keys[:limit]]
+    merged_tracks = list(track_map.values())[:limit]
+    merged_artists = list(artist_map.values())[:limit]
+
+    note_parts = []
+    if active_sources:
+        note_parts.append(f"Sloučeno ze zdrojů: {', '.join(dict.fromkeys(active_sources))}")
+    note_parts.extend(warnings)
+
+    return SearchResult(
+        query=query,
+        search_type=search_type,
+        source=SourceType.MULTI,
+        fallback_used=False,
+        warning=" • ".join(note_parts) if note_parts else None,
+        albums=merged_albums,
+        tracks=merged_tracks,
+        artists=merged_artists,
+    )
+
+
 class SearchService:
-    """Orchestrates Spotify search with Deezer, yt-dlp, and DuckDuckGo fallbacks."""
+    """Orchestrates metadata search across Multi, iTunes, MusicBrainz, Deezer, Spotify, yt-dlp, and DuckDuckGo."""
 
     def __init__(
         self,
@@ -28,23 +139,61 @@ class SearchService:
         deezer: DeezerProvider,
         ytdlp: YtDlpProvider,
         duckduckgo: DuckDuckGoProvider,
+        itunes: ITunesProvider | None = None,
+        musicbrainz: MusicBrainzProvider | None = None,
         repo: SQLiteRepository | None = None,
+        default_provider: str = "spotify",
     ) -> None:
         self.spotify = spotify
         self.deezer = deezer
         self.ytdlp = ytdlp
         self.duckduckgo = duckduckgo
+        self.itunes = itunes
+        self.musicbrainz = musicbrainz
         self.repo = repo
+        self.default_provider = default_provider
+
+    async def _call_provider(
+        self,
+        name: str,
+        query: str,
+        search_type: str,
+        limit: int,
+    ) -> SearchResult | None:
+        if name == "spotify":
+            if self.spotify is None or not self.spotify.is_configured:
+                return None
+            return await self.spotify.search(query, search_type=search_type, limit=limit)
+        if name == "itunes":
+            if self.itunes is None:
+                return None
+            return await self.itunes.search(query, search_type=search_type, limit=limit)
+        if name == "musicbrainz":
+            if self.musicbrainz is None:
+                return None
+            return await self.musicbrainz.search(query, search_type=search_type, limit=limit)
+        if name == "deezer":
+            return await self.deezer.search(query, search_type=search_type, limit=limit)
+        if name == "yt-dlp":
+            return await self.ytdlp.search(query, search_type=search_type, limit=min(10, limit))
+        if name == "duckduckgo":
+            return await self.duckduckgo.search(query, search_type=search_type, limit=min(10, limit))
+        return None
 
     async def search(
-        self, query: str, search_type: str = "album", limit: int = 20
+        self,
+        query: str,
+        search_type: str = "album",
+        limit: int = 20,
+        provider: str | None = None,
     ) -> SearchResult:
-        """Search music via Spotify Web API, falling back automatically when needed."""
+        """Search music using the configured provider (`multi` or a specific engine) with fallbacks."""
         clean_query = query.strip()
         if not clean_query:
             return SearchResult(query=clean_query, search_type=search_type)
 
-        cache_key = f"{search_type}:{limit}:{clean_query.lower()}"
+        resolved_provider = (provider or self.default_provider or "multi").strip().lower()
+        cache_key = f"{resolved_provider}:{search_type}:{limit}:{clean_query.lower()}"
         if self.repo is not None:
             cached = await self.repo.get_cached_search(cache_key)
             if cached is not None:
@@ -52,62 +201,74 @@ class SearchService:
 
         warning_parts: list[str] = []
 
-        # 1. Primary: Spotify Web API
-        if self.spotify is not None and self.spotify.is_configured:
-            try:
-                sp_res = await self.spotify.search(clean_query, search_type=search_type, limit=limit)
-                if _has_results(sp_res):
-                    if self.repo is not None:
-                        await self.repo.set_cached_search(cache_key, sp_res)
-                    return sp_res
-                warning_parts.append("Spotify nevrátil žádné výsledky")
-            except Exception as exc:
-                logger.warning("Spotify search failed, activating fallback: %s", exc)
-                warning_parts.append(f"Spotify nedostupné ({exc})")
+        if resolved_provider == "multi":
+            candidates = ["itunes", "deezer", "musicbrainz"]
+            if self.spotify is not None and self.spotify.is_configured:
+                candidates.insert(0, "spotify")
+
+            tasks = [
+                self._call_provider(name, clean_query, search_type, limit)
+                for name in candidates
+            ]
+            raw_outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+
+            valid_results: list[SearchResult] = []
+            for name, outcome in zip(candidates, raw_outcomes):
+                if isinstance(outcome, Exception):
+                    logger.warning("Multi-search provider %s failed: %s", name, outcome)
+                    warning_parts.append(f"{name}: {outcome}")
+                elif outcome is not None and _has_results(outcome):
+                    valid_results.append(outcome)
+
+            if valid_results:
+                merged = _merge_multi_results(
+                    clean_query, search_type, valid_results, limit, warning_parts
+                )
+                if self.repo is not None:
+                    await self.repo.set_cached_search(cache_key, merged)
+                return merged
+
+            # All primary multi providers empty/failed -> try yt-dlp & DuckDuckGo
+            fallback_chain = ["yt-dlp", "duckduckgo"]
         else:
-            warning_parts.append("Spotify klíče nejsou nastaveny — použit fallback")
+            fallback_order = [
+                resolved_provider,
+                "spotify",
+                "itunes",
+                "deezer",
+                "musicbrainz",
+                "yt-dlp",
+                "duckduckgo",
+            ]
+            # Preserve order without duplicates
+            fallback_chain = list(dict.fromkeys(fallback_order))
 
-        # 2. Fallback A: Deezer public API (rich album/track/cover metadata without auth)
-        try:
-            dz_res = await self.deezer.search(clean_query, search_type=search_type, limit=limit)
-            if _has_results(dz_res):
-                dz_res.fallback_used = True
-                dz_res.warning = "; ".join(warning_parts) if warning_parts else None
-                if self.repo is not None:
-                    await self.repo.set_cached_search(cache_key, dz_res)
-                return dz_res
-        except Exception as exc:
-            logger.warning("Deezer fallback search failed: %s", exc)
-            warning_parts.append(f"Deezer fallback selhal ({exc})")
+        for idx, name in enumerate(fallback_chain):
+            is_primary = idx == 0 and resolved_provider != "multi"
+            if name == "spotify" and (self.spotify is None or not self.spotify.is_configured):
+                if is_primary:
+                    warning_parts.append("Spotify klíče nejsou nastaveny — použit fallback")
+                continue
+            if name == "itunes" and self.itunes is None:
+                continue
+            if name == "musicbrainz" and self.musicbrainz is None:
+                continue
 
-        # 3. Fallback B: YouTube / yt-dlp search
-        try:
-            yt_res = await self.ytdlp.search(
-                clean_query, search_type=search_type, limit=min(10, limit)
-            )
-            if _has_results(yt_res):
-                yt_res.fallback_used = True
-                yt_res.warning = "; ".join(warning_parts) if warning_parts else None
-                if self.repo is not None:
-                    await self.repo.set_cached_search(cache_key, yt_res)
-                return yt_res
-        except Exception as exc:
-            logger.warning("yt-dlp fallback search failed: %s", exc)
-            warning_parts.append(f"YouTube fallback selhal ({exc})")
-
-        # 4. Fallback C: DuckDuckGo Search
-        try:
-            ddg_res = await self.duckduckgo.search(
-                clean_query, search_type=search_type, limit=min(10, limit)
-            )
-            ddg_res.fallback_used = True
-            ddg_res.warning = "; ".join(warning_parts) if warning_parts else None
-            if _has_results(ddg_res) and self.repo is not None:
-                await self.repo.set_cached_search(cache_key, ddg_res)
-            return ddg_res
-        except Exception as exc:
-            logger.warning("DuckDuckGo fallback search failed: %s", exc)
-            warning_parts.append(f"DuckDuckGo selhal ({exc})")
+            try:
+                res = await self._call_provider(name, clean_query, search_type, limit)
+                if res is not None and _has_results(res):
+                    if not is_primary:
+                        res.fallback_used = True
+                    if warning_parts:
+                        res.warning = "; ".join(warning_parts)
+                    if self.repo is not None:
+                        await self.repo.set_cached_search(cache_key, res)
+                    return res
+                if is_primary:
+                    warning_parts.append(f"{name} nevrátil žádné výsledky")
+            except Exception as exc:
+                logger.warning("Search provider %s failed: %s", name, exc)
+                warning_parts.append(f"{name} nedostupné ({exc})")
 
         return SearchResult(
             query=clean_query,
@@ -131,8 +292,12 @@ class SearchService:
         full_album: Album = album
         if album.source == SourceType.SPOTIFY and self.spotify is not None and self.spotify.is_configured:
             full_album = await self.spotify.get_album(album.id)
+        elif album.source == SourceType.ITUNES and self.itunes is not None:
+            full_album = await self.itunes.get_album(album.id)
         elif album.source == SourceType.DEEZER:
             full_album = await self.deezer.get_album(album.id)
+        elif album.source == SourceType.MUSICBRAINZ and self.musicbrainz is not None:
+            full_album = await self.musicbrainz.get_album(album.id)
 
         if self.repo is not None and full_album.tracks:
             await self.repo.set_cached_metadata(entity_key, "album", full_album)

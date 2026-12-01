@@ -11,7 +11,10 @@ from pydantic import BaseModel, Field
 
 
 class SourceType(StrEnum):
+    MULTI = "multi"
     SPOTIFY = "spotify"
+    ITUNES = "itunes"
+    MUSICBRAINZ = "musicbrainz"
     DEEZER = "deezer"
     TIDAL = "tidal"
     YTDLP = "yt-dlp"
@@ -169,5 +172,6 @@ class AppSettingsModel(BaseModel):
     output_dir: Path = Path("Hudba")
     max_concurrent_downloads: int = 3
     preferred_source: str = "deezer"
+    search_provider: str = "multi"
     auto_ytdlp_fallback: bool = False
     auto_export_m3u: bool = True

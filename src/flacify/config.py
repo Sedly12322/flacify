@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     output_dir: Path = Field(default_factory=lambda: Path.home() / "Hudba")
     max_concurrent_downloads: int = Field(default=3, ge=1, le=5)
     preferred_source: Literal["deezer", "tidal", "yt-dlp"] = "deezer"
+    search_provider: Literal[
+        "multi", "itunes", "musicbrainz", "deezer", "spotify", "yt-dlp", "duckduckgo"
+    ] = "multi"
     auto_ytdlp_fallback: bool = False
     auto_export_m3u: bool = True
 
@@ -59,6 +62,15 @@ class Settings(BaseSettings):
         normalized = str(value).strip().lower()
         if normalized not in {"deezer", "tidal", "yt-dlp"}:
             raise ValueError("preferred_source must be one of: deezer, tidal, yt-dlp")
+        return normalized
+
+    @field_validator("search_provider", mode="before")
+    @classmethod
+    def _normalize_search_provider(cls, value: str) -> str:
+        normalized = str(value).strip().lower()
+        valid = {"multi", "itunes", "musicbrainz", "deezer", "spotify", "yt-dlp", "duckduckgo"}
+        if normalized not in valid:
+            raise ValueError(f"search_provider must be one of: {', '.join(sorted(valid))}")
         return normalized
 
     @property

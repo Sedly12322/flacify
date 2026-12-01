@@ -26,6 +26,8 @@ from flacify.db.repository import SQLiteRepository
 from flacify.models import DownloadStatus, SourceType
 from flacify.providers.deezer import DeezerProvider
 from flacify.providers.duckduckgo import DuckDuckGoProvider
+from flacify.providers.itunes import ITunesProvider
+from flacify.providers.musicbrainz import MusicBrainzProvider
 from flacify.providers.spotify import SpotifyClient
 from flacify.providers.tidal import TidalProvider
 from flacify.providers.ytdlp_provider import YtDlpProvider
@@ -47,6 +49,12 @@ def _print_legal_banner() -> None:
 async def _build_runtime(settings: Settings):
     repo = SQLiteRepository(settings.db_path)
     await repo.init()
+    overrides = await repo.get_settings_overrides()
+    if "output_dir" in overrides:
+        settings.output_dir = Path(str(overrides["output_dir"])).expanduser()
+    if "search_provider" in overrides:
+        settings.search_provider = str(overrides["search_provider"])  # type: ignore[assignment]
+
     spotify = SpotifyClient(settings.spotify_client_id, settings.spotify_client_secret)
     deezer = DeezerProvider(
         arl=settings.deezer_arl,
@@ -58,6 +66,8 @@ async def _build_runtime(settings: Settings):
         access_token=settings.tidal_access_token,
         custom_flac_url=settings.tidal_custom_flac_url,
     )
+    itunes = ITunesProvider()
+    musicbrainz = MusicBrainzProvider()
     ytdlp = YtDlpProvider()
     ddg = DuckDuckGoProvider()
     search_service = SearchService(
@@ -65,7 +75,10 @@ async def _build_runtime(settings: Settings):
         deezer=deezer,
         ytdlp=ytdlp,
         duckduckgo=ddg,
+        itunes=itunes,
+        musicbrainz=musicbrainz,
         repo=repo,
+        default_provider=settings.search_provider,
     )
     downloader = DownloadManager(
         settings=settings,
@@ -76,23 +89,34 @@ async def _build_runtime(settings: Settings):
         audio=AudioProcessor(),
         tagger=FlacTagger(),
     )
-    return repo, spotify, deezer, tidal, ddg, search_service, downloader
+    return repo, spotify, deezer, tidal, itunes, musicbrainz, ddg, search_service, downloader
 
 
-async def _cleanup_runtime(repo, spotify, deezer, tidal, ddg, downloader) -> None:
+async def _cleanup_runtime(
+    repo, spotify, deezer, tidal, itunes, musicbrainz, ddg, downloader
+) -> None:
     await downloader.close()
     await spotify.close()
     await deezer.close()
     await tidal.close()
+    await itunes.close()
+    await musicbrainz.close()
     await ddg.close()
     await repo.close()
 
 
 async def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
     _print_legal_banner()
-    repo, spotify, deezer, tidal, ddg, search_service, downloader = await _build_runtime(settings)
+    repo, spotify, deezer, tidal, itunes, musicbrainz, ddg, search_service, downloader = (
+        await _build_runtime(settings)
+    )
     try:
-        res = await search_service.search(args.query, search_type=args.type, limit=args.limit)
+        res = await search_service.search(
+            args.query,
+            search_type=args.type,
+            limit=args.limit,
+            provider=getattr(args, "provider", None),
+        )
         if res.warning:
             console.print(f"[yellow]Poznámka:[/yellow] {res.warning}")
 
@@ -103,6 +127,7 @@ async def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
             table.add_column("Umělec")
             table.add_column("Rok", justify="center")
             table.add_column("Skladeb", justify="right")
+            table.add_column("Zdroj", justify="center")
             for idx, alb in enumerate(res.albums, start=1):
                 table.add_row(
                     str(idx),
@@ -110,6 +135,7 @@ async def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
                     alb.artist,
                     alb.resolved_year or "-",
                     str(alb.total_tracks or len(alb.tracks) or "?"),
+                    alb.source.value,
                 )
         else:
             table.add_column("#", justify="right", style="cyan")
@@ -129,21 +155,28 @@ async def _cmd_search(args: argparse.Namespace, settings: Settings) -> int:
         console.print(table)
         return 0
     finally:
-        await _cleanup_runtime(repo, spotify, deezer, tidal, ddg, downloader)
+        await _cleanup_runtime(repo, spotify, deezer, tidal, itunes, musicbrainz, ddg, downloader)
 
 
 async def _cmd_download(args: argparse.Namespace, settings: Settings) -> int:
     _print_legal_banner()
     if args.output:
-        settings.output_dir = Path(args.output)
+        settings.output_dir = Path(args.output).expanduser()
     if args.source:
         settings.preferred_source = args.source
     if args.allow_ytdlp_fallback:
         settings.auto_ytdlp_fallback = True
 
-    repo, spotify, deezer, tidal, ddg, search_service, downloader = await _build_runtime(settings)
+    repo, spotify, deezer, tidal, itunes, musicbrainz, ddg, search_service, downloader = (
+        await _build_runtime(settings)
+    )
     try:
-        res = await search_service.search(args.query, search_type="album", limit=5)
+        res = await search_service.search(
+            args.query,
+            search_type="album",
+            limit=5,
+            provider=getattr(args, "provider", None),
+        )
         if not res.albums and not res.tracks:
             console.print("[red]Nebylo nalezeno žádné album ani skladba.[/red]")
             return 1
@@ -209,14 +242,21 @@ async def _cmd_download(args: argparse.Namespace, settings: Settings) -> int:
                 )
         return 0
     finally:
-        await _cleanup_runtime(repo, spotify, deezer, tidal, ddg, downloader)
+        await _cleanup_runtime(repo, spotify, deezer, tidal, itunes, musicbrainz, ddg, downloader)
 
 
 async def _cmd_export(args: argparse.Namespace, settings: Settings) -> int:
     _print_legal_banner()
-    repo, spotify, deezer, tidal, ddg, search_service, downloader = await _build_runtime(settings)
+    repo, spotify, deezer, tidal, itunes, musicbrainz, ddg, search_service, downloader = (
+        await _build_runtime(settings)
+    )
     try:
-        res = await search_service.search(args.query, search_type="album", limit=5)
+        res = await search_service.search(
+            args.query,
+            search_type="album",
+            limit=5,
+            provider=getattr(args, "provider", None),
+        )
         album = await search_service.get_album_details(res.albums[0]) if res.albums else None
         tracks = album.tracks if album else res.tracks
         if not tracks:
@@ -229,7 +269,7 @@ async def _cmd_export(args: argparse.Namespace, settings: Settings) -> int:
         console.print(f"[green]Exportováno {len(tracks)} odkazů bez stahování -> {written}[/green]")
         return 0
     finally:
-        await _cleanup_runtime(repo, spotify, deezer, tidal, ddg, downloader)
+        await _cleanup_runtime(repo, spotify, deezer, tidal, itunes, musicbrainz, ddg, downloader)
 
 
 async def _cmd_verify(args: argparse.Namespace) -> int:
@@ -309,19 +349,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("tui", help="Spustit interaktivní Textual TUI rozhraní (výchozí)")
 
+    provider_choices = ["multi", "itunes", "musicbrainz", "deezer", "spotify", "yt-dlp", "duckduckgo"]
+
     p_search = sub.add_parser("search", help="Vyhledat alba, skladby nebo umělce")
     p_search.add_argument("query", help="Hledaný text")
     p_search.add_argument("--type", choices=["album", "track", "artist"], default="album")
+    p_search.add_argument("--provider", choices=provider_choices, default=None, help="Vyhledávač metadat")
     p_search.add_argument("--limit", type=int, default=10)
 
     p_dl = sub.add_parser("download", help="Stáhnout album do složky Hudba/{Umělec}/{Album (Rok)}")
     p_dl.add_argument("query", help="Název alba nebo skladby")
+    p_dl.add_argument("--provider", choices=provider_choices, default=None, help="Vyhledávač metadat")
     p_dl.add_argument("--source", choices=["deezer", "tidal", "yt-dlp"], default=None)
     p_dl.add_argument("--allow-ytdlp-fallback", action="store_true")
     p_dl.add_argument("--output", default=None, help="Výstupní složka (výchozí: Hudba)")
 
     p_exp = sub.add_parser("export", help="Exportovat seznam skladeb s odkazy bez stahování")
     p_exp.add_argument("query", help="Název alba")
+    p_exp.add_argument("--provider", choices=provider_choices, default=None, help="Vyhledávač metadat")
     p_exp.add_argument("--format", choices=["m3u", "json", "txt"], default="m3u")
     p_exp.add_argument("--output", default=None)
 

@@ -149,9 +149,15 @@ async def test_tui_search_destination_zoom_download_checker_and_settings(tmp_pat
 
         class MockSearchService(SearchService):
             def __init__(self):
-                pass
+                self.default_provider = "multi"
 
-            async def search(self, query: str, search_type: str = "album", limit: int = 20):
+            async def search(
+                self,
+                query: str,
+                search_type: str = "album",
+                limit: int = 20,
+                provider: str | None = None,
+            ):
                 return SearchResult(
                     query=query,
                     search_type=search_type,
@@ -267,13 +273,16 @@ async def test_tui_search_destination_zoom_download_checker_and_settings(tmp_pat
 
                 app.save_screenshot(str(screenshot_dir / "tui_checker.svg"))
 
-                # 6. Switch to Settings tab and save max_concurrent_downloads
+                # 6. Switch to Settings tab and save max_concurrent_downloads + search_provider
                 await pilot.click("#--content-tab-settings-tab")
                 await pilot.pause(0.3)
                 app.query_one("#setting-max-concurrent").value = "2"
+                app.query_one("#setting-search-provider").value = "itunes"
                 await pilot.click("#save-settings-btn")
                 await pilot.pause(0.2)
                 assert settings.max_concurrent_downloads == 2
+                assert settings.search_provider == "itunes"
+                assert app.query_one("#search-provider").value == "itunes"
         finally:
             await dm.close()
             await deezer.close()
