@@ -312,7 +312,9 @@ class FlacifyApp(App[None]):
                             value=self.settings.auto_export_m3u,
                             id="setting-auto-m3u",
                         )
-                    yield Button("Uložit nastavení", id="save-settings-btn", variant="success")
+                    with Horizontal(classes="action-row"):
+                        yield Button("Uložit nastavení", id="save-settings-btn", variant="success")
+                        yield Button("Vyčistit cache", id="clear-cache-btn")
 
                 yield Static(
                     "Právní upozornění: Aplikace je určena výhradně pro osobní použití. "
@@ -451,7 +453,7 @@ class FlacifyApp(App[None]):
         results_table.add_columns("Název", "Umělec", "Rok", "Skladeb", "Zdroj")
 
         tracklist_table = self.query_one("#tracklist-table", DataTable)
-        tracklist_table.add_columns("#", "Skladba", "Umělec", "Délka")
+        tracklist_table.add_columns("#", "Skladba", "Umělec", "Délka", "ISRC")
 
         queue_table = self.query_one("#queue-table", DataTable)
         queue_table.add_columns("Skladba", "Umělec", "Zdroj", "Stav", "Průběh", "Poznámka")
@@ -630,7 +632,7 @@ class FlacifyApp(App[None]):
         )
 
         result = await self.search_service.search(
-            query, search_type=search_type, limit=20, provider=search_provider
+            query, search_type=search_type, limit=50, provider=search_provider
         )
         self._last_result = result
         self._populate_search_results(result)
@@ -696,11 +698,17 @@ class FlacifyApp(App[None]):
         track_table.clear()
         for t in album.tracks:
             mins, secs = divmod(max(0, t.duration_s), 60)
+            pos_str = (
+                f"D{t.disc_number}-{t.track_number:02d}"
+                if album.total_discs > 1
+                else f"{t.track_number:02d}"
+            )
             track_table.add_row(
-                f"{t.track_number:02d}",
-                t.title[:36],
-                t.artist[:22],
+                pos_str,
+                t.title[:34],
+                t.artist[:20],
                 f"{mins}:{secs:02d}",
+                t.isrc or "-",
             )
 
         cover_bytes: bytes | None = None
@@ -724,23 +732,31 @@ class FlacifyApp(App[None]):
         res_line = f"{cover_info[0]}×{cover_info[1]} {cover_info[2]}" if cover_info else "Bez obrázku"
         gfx_label = get_graphics_protocol_label()
 
-        year_str = album.resolved_year or "Neznámý"
+        year_str = album.release_date or album.resolved_year or "Neznámý"
         if album.original_year and album.original_year != album.resolved_year:
-            year_str = f"{year_str} (původně {album.original_year})"
+            year_str = f"{year_str} (původně {album.original_date or album.original_year})"
         disc_str = f" • {album.total_discs} disků" if album.total_discs > 1 else ""
+        type_parts = [p for p in (album.release_type, album.status) if p]
+        type_str = f" • {' / '.join(type_parts)}" if type_parts else ""
+        title_line = f"[bold cyan]{album.title}[/bold cyan]"
+        if album.disambiguation:
+            title_line += f" [dim]({album.disambiguation})[/dim]"
 
         meta_lines = [
-            f"[bold cyan]{album.title}[/bold cyan]",
+            title_line,
             f"Umělec: [bold]{album.artist}[/bold]",
-            f"Rok vydání: {year_str}  •  Skladeb: {album.total_tracks or len(album.tracks)}{disc_str}",
+            f"Vydáno: {year_str}  •  Skladeb: {album.total_tracks or len(album.tracks)}{disc_str}{type_str}",
         ]
         if album.genres:
-            meta_lines.append(f"Žánry: {', '.join(album.genres[:4])}")
+            meta_lines.append(f"Žánry: {', '.join(album.genres[:6])}")
         pub_parts = [p for p in (album.label, album.catalog_number, album.country, album.media_format) if p]
+        if album.barcode:
+            pub_parts.append(f"EAN: {album.barcode}")
         if pub_parts:
             meta_lines.append(f"Vydání: {' • '.join(pub_parts)}")
+        mb_part = f" • MBID: {album.mb_release_id[:8]}…" if album.mb_release_id else ""
         meta_lines.append(
-            f"Zdroj: {album.source.value}  •  Obal: [green]{res_line}[/green] ([dim]{gfx_label}[/dim])"
+            f"Zdroj: {album.source.value}{mb_part}  •  Obal: [green]{res_line}[/green] ([dim]{gfx_label}[/dim])"
         )
         self.query_one("#album-meta", Static).update("\n".join(meta_lines))
         self.query_one("#cover-art", AlbumCoverWidget).set_cover(
@@ -1054,6 +1070,13 @@ class FlacifyApp(App[None]):
     # ------------------------------------------------------------------
     # Settings Tab
     # ------------------------------------------------------------------
+
+    @on(Button.Pressed, "#clear-cache-btn")
+    async def _on_clear_cache(self) -> None:
+        if self.repo is not None:
+            await self.repo.clear_caches()
+        self._cover_bytes_cache.clear()
+        self.notify("Cache vyhledávání a metadat byla vyčištěna.", severity="information")
 
     @on(Button.Pressed, "#save-settings-btn")
     async def _on_save_settings(self) -> None:

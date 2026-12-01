@@ -160,6 +160,13 @@ class SQLiteRepository:
         )
         await conn.commit()
 
+    async def clear_caches(self) -> None:
+        """Clear search and album metadata caches."""
+        conn = self._require_conn()
+        await conn.execute("DELETE FROM search_cache")
+        await conn.execute("DELETE FROM metadata_cache")
+        await conn.commit()
+
     # ------------------------------------------------------------------
     # Queue Persistence
     # ------------------------------------------------------------------

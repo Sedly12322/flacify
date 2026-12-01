@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from flacify.core.paths import normalize_for_dedup
 from flacify.db.repository import SQLiteRepository
@@ -16,6 +17,9 @@ from flacify.providers.spotify import SpotifyClient
 from flacify.providers.ytdlp_provider import YtDlpProvider
 
 logger = logging.getLogger(__name__)
+
+CACHE_VERSION = "v2"
+_EP_SINGLE_SUFFIX_RE = re.compile(r"\s*[-–]\s*(EP|Single)$", re.IGNORECASE)
 
 _PROVIDER_PRIORITY: dict[SourceType, int] = {
     SourceType.SPOTIFY: 4,
@@ -67,6 +71,7 @@ def _merge_album(primary: Album, secondary: Album) -> Album:
         "barcode",
         "country",
         "media_format",
+        "release_type",
         "status",
         "disambiguation",
         "mb_release_id",
@@ -98,7 +103,8 @@ def _merge_multi_results(
             continue
         active_sources.append(res.source.value)
         for alb in res.albums:
-            key = (normalize_for_dedup(alb.artist), normalize_for_dedup(alb.title))
+            clean_title = _EP_SINGLE_SUFFIX_RE.sub("", alb.title)
+            key = (normalize_for_dedup(alb.artist), normalize_for_dedup(clean_title))
             if key in album_map:
                 album_map[key] = _merge_album(album_map[key], alb)
                 album_hits[key] += 1
@@ -214,7 +220,7 @@ class SearchService:
             return SearchResult(query=clean_query, search_type=search_type)
 
         resolved_provider = (provider or self.default_provider or "multi").strip().lower()
-        cache_key = f"{resolved_provider}:{search_type}:{limit}:{clean_query.lower()}"
+        cache_key = f"{CACHE_VERSION}:{resolved_provider}:{search_type}:{limit}:{clean_query.lower()}"
         if self.repo is not None:
             cached = await self.repo.get_cached_search(cache_key)
             if cached is not None:
@@ -282,7 +288,8 @@ class SearchService:
                         res.fallback_used = True
                     if warning_parts:
                         res.warning = "; ".join(warning_parts)
-                    if self.repo is not None:
+                    # Never poison the primary provider's cache slot with a degraded fallback response
+                    if self.repo is not None and not res.fallback_used:
                         await self.repo.set_cached_search(cache_key, res)
                     return res
                 if is_primary:
@@ -304,7 +311,7 @@ class SearchService:
         if album.tracks and len(album.tracks) >= max(1, album.total_tracks):
             return album
 
-        entity_key = f"album:{album.source.value}:{album.id}"
+        entity_key = f"{CACHE_VERSION}:album:{album.source.value}:{album.id}"
         if self.repo is not None:
             cached = await self.repo.get_cached_metadata(entity_key)
             if cached is not None and cached.tracks:
@@ -331,6 +338,7 @@ class SearchService:
                 "barcode",
                 "country",
                 "media_format",
+                "release_type",
                 "mb_release_id",
                 "mb_release_group_id",
                 "cover_fallback_url",

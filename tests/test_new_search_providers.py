@@ -287,3 +287,191 @@ async def test_search_service_multi_merges_and_selects_explicit_provider():
         await dz.close()
         await mb.close()
         await ddg.close()
+
+
+@respx.mock
+async def test_musicbrainz_dedup_indie_and_artist_discography_rg_lookup():
+    # Album search returns duplicate releases in same release-group + an indie non-official release
+    route = respx.get("https://musicbrainz.org/ws/2/release").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "releases": [
+                        {
+                            "id": "rel-bootleg",
+                            "title": "Draining Love Story",
+                            "status": "Bootleg",
+                            "track-count": 9,
+                            "artist-credit": [{"name": "Sewerslvt"}],
+                            "release-group": {"id": "rg-dls", "primary-type": "Album"},
+                        },
+                        {
+                            "id": "rel-official",
+                            "title": "Draining Love Story",
+                            "date": "2020-01-25",
+                            "status": "Official",
+                            "track-count": 10,
+                            "artist-credit": [{"name": "Sewerslvt"}],
+                            "release-group": {"id": "rg-dls", "primary-type": "Album"},
+                            "label-info": [{"label": {"name": "Geometric Lullaby"}}],
+                        },
+                        {
+                            "id": "rel-indie",
+                            "title": "The World Is Fvcked",
+                            "date": "2020-12-04",
+                            "track-count": 7,
+                            "artist-credit": [{"name": "Sewerslvt"}],
+                            "release-group": {"id": "rg-twif", "primary-type": "EP"},
+                        },
+                    ]
+                },
+            ),
+            # Second call: get_album("rg:rg-dls") browses releases for rg-dls
+            httpx.Response(
+                200,
+                json={
+                    "releases": [
+                        {
+                            "id": "rel-official",
+                            "title": "Draining Love Story",
+                            "date": "2020-01-25",
+                            "status": "Official",
+                            "artist-credit": [{"name": "Sewerslvt"}],
+                            "release-group": {
+                                "id": "rg-dls",
+                                "primary-type": "Album",
+                                "genres": [{"name": "breakcore", "count": 5}],
+                            },
+                            "media": [
+                                {
+                                    "position": 1,
+                                    "format": "Digital Media",
+                                    "tracks": [
+                                        {
+                                            "id": "t1",
+                                            "position": 1,
+                                            "title": "Love is a Mighty Big Word",
+                                            "length": 140000,
+                                            "recording": {"id": "rec-dls-1", "isrcs": []},
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ]
+                },
+            ),
+        ]
+    )
+    respx.get("https://musicbrainz.org/ws/2/artist").mock(
+        return_value=httpx.Response(
+            200,
+            json={"artists": [{"id": "art-sew", "name": "Sewerslvt"}]},
+        )
+    )
+    respx.get("https://musicbrainz.org/ws/2/release-group").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "release-groups": [
+                    {
+                        "id": "rg-dls",
+                        "title": "Draining Love Story",
+                        "primary-type": "Album",
+                        "first-release-date": "2020-01-25",
+                        "genres": [{"name": "breakcore", "count": 5}],
+                    },
+                    {
+                        "id": "rg-sng",
+                        "title": "Lexapro Delirium",
+                        "primary-type": "Single",
+                        "first-release-date": "2020-05-01",
+                    },
+                ]
+            },
+        )
+    )
+
+    from flacify.core.rate_limit import AsyncRateLimiter
+
+    mb = MusicBrainzProvider(rate_limiter=AsyncRateLimiter(rate_per_sec=100.0, capacity=10))
+    try:
+        alb_res = await mb.search("sewerslvt", search_type="album", limit=10)
+        # Uses artist:(...) OR release:(...)
+        sent_query = route.calls[0].request.url.params["query"]
+        assert "artist:(sewerslvt) OR release:(sewerslvt)" == sent_query
+        # Deduplicated to 2 release-groups, picking Official rel-official and keeping indie rel-indie
+        assert len(alb_res.albums) == 2
+        assert alb_res.albums[0].id == "rel-official"
+        assert alb_res.albums[1].id == "rel-indie"
+
+        art_res = await mb.search("sewerslvt", search_type="artist", limit=10)
+        assert len(art_res.albums) == 2
+        assert art_res.albums[0].id == "rg:rg-dls"
+        assert art_res.albums[0].release_type == "Album"
+
+        full = await mb.get_album("rg:rg-dls")
+        assert full.id == "rel-official"
+        assert full.genres == ["Breakcore"]
+        assert full.tracks[0].title == "Love is a Mighty Big Word"
+    finally:
+        await mb.close()
+
+
+async def test_search_service_does_not_cache_degraded_fallback(tmp_path):
+    from flacify.db.repository import SQLiteRepository
+
+    repo = SQLiteRepository(tmp_path / "cache.db")
+    await repo.init()
+
+    class FailingMB(MusicBrainzProvider):
+        def __init__(self):
+            self.calls = 0
+
+        async def search(self, query: str, search_type: str = "album", limit: int = 20):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("transient 503")
+            return SearchResult(
+                query=query,
+                search_type=search_type,
+                source=SourceType.MUSICBRAINZ,
+                albums=[Album(id="mb-ok", title="Recovered", artist="Band", source=SourceType.MUSICBRAINZ)],
+            )
+
+    class StubDZ(DeezerProvider):
+        async def search(self, query: str, search_type: str = "album", limit: int = 20):
+            return SearchResult(
+                query=query,
+                search_type=search_type,
+                source=SourceType.DEEZER,
+                albums=[Album(id="dz-fb", title="Fallback", artist="Band", source=SourceType.DEEZER)],
+            )
+
+    mb = FailingMB()
+    dz = StubDZ()
+    ddg = DuckDuckGoProvider()
+    svc = SearchService(
+        spotify=None,
+        deezer=dz,
+        ytdlp=YtDlpProvider(),
+        duckduckgo=ddg,
+        musicbrainz=mb,
+        repo=repo,
+        default_provider="musicbrainz",
+    )
+    try:
+        # 1st call: MB fails -> falls back to Deezer (must NOT poison musicbrainz cache!)
+        r1 = await svc.search("band", provider="musicbrainz")
+        assert r1.source == SourceType.DEEZER
+        assert r1.fallback_used is True
+
+        # 2nd call: MB recovers -> gets real MusicBrainz result, not cached Deezer fallback!
+        r2 = await svc.search("band", provider="musicbrainz")
+        assert r2.source == SourceType.MUSICBRAINZ
+        assert r2.albums[0].id == "mb-ok"
+    finally:
+        await dz.close()
+        await ddg.close()
+        await repo.close()

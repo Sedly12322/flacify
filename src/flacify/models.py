@@ -89,6 +89,7 @@ class Album(BaseModel):
     barcode: str | None = None
     country: str | None = None
     media_format: str | None = None
+    release_type: str | None = None
     status: str | None = None
     disambiguation: str | None = None
     mb_release_id: str | None = None

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import httpx
@@ -16,6 +17,14 @@ logger = logging.getLogger(__name__)
 MB_API_BASE = "https://musicbrainz.org/ws/2"
 CAA_BASE = "https://coverartarchive.org/release"
 CAA_RG_BASE = "https://coverartarchive.org/release-group"
+
+_LUCENE_SPECIAL_RE = re.compile(r'([+\-&|!(){}\[\]^"~*?:\\/])')
+
+
+def _escape_lucene(text: str) -> str:
+    """Escape Lucene special characters so punctuation in artist/album names searches cleanly."""
+    cleaned = " ".join((text or "").split())
+    return _LUCENE_SPECIAL_RE.sub(r"\\\1", cleaned)
 
 
 def _format_artist_credit(credits: list[Any] | None) -> str:
@@ -108,8 +117,8 @@ class MusicBrainzProvider:
                 "Accept": "application/json",
             },
         )
-        # MusicBrainz enforces ~1 req/sec for anonymous User-Agents
-        self._limiter = rate_limiter or AsyncRateLimiter(rate_per_sec=1.0, capacity=2)
+        # Strict <=1 req/sec pacing (capacity=1 avoids initial burst 503s)
+        self._limiter = rate_limiter or AsyncRateLimiter(rate_per_sec=0.85, capacity=1)
 
     async def close(self) -> None:
         if self._owns_client:
@@ -136,6 +145,7 @@ class MusicBrainzProvider:
         mbid = str(raw.get("id") or "")
         rg = raw.get("release-group") if isinstance(raw.get("release-group"), dict) else {}
         rg_id = str(rg.get("id") or "") or None
+        release_type = str(rg.get("primary-type") or "").strip() or None
 
         date_str = str(raw.get("date") or "")
         if not date_str:
@@ -195,6 +205,7 @@ class MusicBrainzProvider:
             barcode=barcode,
             country=country,
             media_format=media_fmt,
+            release_type=release_type,
             status=status,
             disambiguation=disambig,
             mb_release_id=mbid or None,
@@ -205,34 +216,94 @@ class MusicBrainzProvider:
             external_url=f"https://musicbrainz.org/release/{mbid}" if mbid else None,
         )
 
+    @staticmethod
+    def _parse_release_group(raw: dict[str, Any], default_artist: str = "Unknown Artist") -> Album:
+        rg_id = str(raw.get("id") or "")
+        first_date = str(raw.get("first-release-date") or "") or None
+        year = first_date[:4] if first_date and len(first_date) >= 4 else None
+        artist = _format_artist_credit(raw.get("artist-credit"))
+        if artist == "Unknown Artist":
+            artist = default_artist
+        release_type = str(raw.get("primary-type") or "").strip() or None
+        genres = _extract_genres(raw)
+        disambig = str(raw.get("disambiguation") or "").strip() or None
+        cover = f"{CAA_RG_BASE}/{rg_id}/front-500" if rg_id else None
+        return Album(
+            id=f"rg:{rg_id}",
+            title=str(raw.get("title") or "Unknown Album"),
+            artist=artist,
+            release_date=first_date,
+            original_date=first_date,
+            year=year,
+            total_tracks=0,
+            genres=genres,
+            release_type=release_type,
+            disambiguation=disambig,
+            mb_release_group_id=rg_id or None,
+            cover_url=cover,
+            source=SourceType.MUSICBRAINZ,
+            external_url=f"https://musicbrainz.org/release-group/{rg_id}" if rg_id else None,
+        )
+
+    @staticmethod
+    def _deduplicate_releases(releases: list[dict[str, Any]]) -> list[Album]:
+        """Group duplicate reissues by `release-group.id`, picking the best edition."""
+        best_by_rg: dict[str, tuple[tuple[int, int, int, int], Album]] = {}
+        order: list[str] = []
+
+        for raw in releases:
+            if not raw.get("id"):
+                continue
+            alb = MusicBrainzProvider._parse_release(raw)
+            rg_key = alb.mb_release_group_id or alb.id
+            is_official = 1 if (alb.status or "").lower() == "official" else 0
+            has_date = 1 if alb.release_date else 0
+            has_label = 1 if alb.label else 0
+            rank = (is_official, has_date, has_label, alb.total_tracks)
+
+            if rg_key not in best_by_rg:
+                best_by_rg[rg_key] = (rank, alb)
+                order.append(rg_key)
+            else:
+                prev_rank, prev_alb = best_by_rg[rg_key]
+                if rank > prev_rank:
+                    # Keep genres if previous had them
+                    if not alb.genres and prev_alb.genres:
+                        alb.genres = list(prev_alb.genres)
+                    best_by_rg[rg_key] = (rank, alb)
+                elif not prev_alb.genres and alb.genres:
+                    prev_alb.genres = list(alb.genres)
+
+        return [best_by_rg[k][1] for k in order]
+
     async def search(
-        self, query: str, search_type: str = "album", limit: int = 20
+        self, query: str, search_type: str = "album", limit: int = 50
     ) -> SearchResult:
-        """Search MusicBrainz for releases, recordings, or artists (preferring Official releases)."""
-        clean_limit = min(25, max(1, limit))
+        """Search MusicBrainz for releases, recordings, or full artist discographies."""
+        clean_limit = min(100, max(1, limit))
         result = SearchResult(
             query=query, search_type=search_type, source=SourceType.MUSICBRAINZ
         )
 
         if search_type == "album":
-            releases: list[dict[str, Any]] = []
-            if "status:" not in query.lower():
-                official_q = f"({query}) AND status:official"
-                data = await self._api_get(
-                    "/release", params={"query": official_q, "limit": clean_limit}
-                )
-                releases = data.get("releases") or []
-            if not releases:
-                data = await self._api_get("/release", params={"query": query, "limit": clean_limit})
-                releases = data.get("releases") or []
+            if any(tok in query for tok in (":", " AND ", " OR ")):
+                mb_query = query
+            else:
+                escaped = _escape_lucene(query)
+                mb_query = f"artist:({escaped}) OR release:({escaped})"
+            data = await self._api_get(
+                "/release",
+                params={"query": mb_query, "limit": min(100, max(clean_limit * 2, 50))},
+            )
+            deduped = self._deduplicate_releases(data.get("releases") or [])
+            result.albums = deduped[:clean_limit]
 
-            result.albums = [
-                self._parse_release(r)
-                for r in releases
-                if r.get("id")
-            ]
         elif search_type == "track":
-            data = await self._api_get("/recording", params={"query": query, "limit": clean_limit})
+            escaped = _escape_lucene(query)
+            mb_query = query if ":" in query else f"recording:({escaped}) OR artist:({escaped})"
+            data = await self._api_get(
+                "/recording", params={"query": mb_query, "limit": min(50, clean_limit)}
+            )
             tracks: list[Track] = []
             for idx, rec in enumerate(data.get("recordings") or [], start=1):
                 rid = str(rec.get("id") or "")
@@ -266,8 +337,9 @@ class MusicBrainzProvider:
                     )
                 )
             result.tracks = tracks
+
         elif search_type == "artist":
-            data = await self._api_get("/artist", params={"query": query, "limit": clean_limit})
+            data = await self._api_get("/artist", params={"query": query, "limit": min(25, clean_limit)})
             result.artists = [
                 Artist(
                     id=str(a["id"]),
@@ -280,28 +352,66 @@ class MusicBrainzProvider:
                 if a.get("id")
             ]
             if result.artists:
+                top_artist = result.artists[0]
                 try:
-                    rel_data = await self._api_get(
-                        "/release",
-                        params={"artist": result.artists[0].id, "limit": clean_limit},
+                    rg_data = await self._api_get(
+                        "/release-group",
+                        params={
+                            "artist": top_artist.id,
+                            "limit": 100,
+                            "inc": "genres+tags",
+                        },
                     )
-                    result.albums = [
-                        self._parse_release(r)
-                        for r in (rel_data.get("releases") or [])
-                        if r.get("id")
+                    rgs = [
+                        self._parse_release_group(rg, default_artist=top_artist.name)
+                        for rg in (rg_data.get("release-groups") or [])
+                        if rg.get("id")
                     ]
+                    type_rank = {"Album": 3, "EP": 2, "Single": 1}
+                    rgs.sort(
+                        key=lambda a: (
+                            type_rank.get(a.release_type or "", 0),
+                            a.resolved_year or "",
+                        ),
+                        reverse=True,
+                    )
+                    result.albums = rgs[:clean_limit]
                 except Exception as exc:
-                    logger.debug("MusicBrainz artist releases lookup failed: %s", exc)
+                    logger.debug("MusicBrainz artist release-groups lookup failed: %s", exc)
         return result
 
     async def get_album(self, album_id: str) -> Album:
         """Fetch full release metadata and tracklist (discs, genres, label, ISRCs) from MusicBrainz."""
-        raw = await self._api_get(
-            f"/release/{album_id}",
-            params={
-                "inc": "recordings+artist-credits+isrcs+labels+release-groups+genres+tags+media"
-            },
-        )
+        if album_id.startswith("rg:"):
+            rg_id = album_id[3:]
+            browse_data = await self._api_get(
+                "/release",
+                params={
+                    "release-group": rg_id,
+                    "inc": "recordings+artist-credits+isrcs+labels+release-groups+genres+tags+media",
+                    "limit": 25,
+                },
+            )
+            candidates = browse_data.get("releases") or []
+            if not candidates:
+                raise SourceUnavailableError(f"Release-group {rg_id} nemá na MusicBrainz žádná vydání.")
+
+            def _rel_score(r: dict[str, Any]) -> tuple[int, int, int, int]:
+                official = 1 if str(r.get("status") or "").lower() == "official" else 0
+                has_front = 1 if (r.get("cover-art-archive") or {}).get("front") else 0
+                t_cnt = sum(len(m.get("tracks") or []) for m in (r.get("media") or []))
+                has_label = 1 if r.get("label-info") else 0
+                return (official, t_cnt, has_front, has_label)
+
+            raw = max(candidates, key=_rel_score)
+        else:
+            raw = await self._api_get(
+                f"/release/{album_id}",
+                params={
+                    "inc": "recordings+artist-credits+isrcs+labels+release-groups+genres+tags+media"
+                },
+            )
+
         album = self._parse_release(raw)
         tracks: list[Track] = []
         media_list = raw.get("media") or []
@@ -325,7 +435,7 @@ class MusicBrainzProvider:
 
                 tracks.append(
                     Track(
-                        id=rec_id or str(t_raw.get("id") or f"{album_id}-{disc_no}-{t_pos}"),
+                        id=rec_id or str(t_raw.get("id") or f"{album.id}-{disc_no}-{t_pos}"),
                         title=str(t_raw.get("title") or rec.get("title") or "Unknown Track"),
                         artist=artist,
                         album=album.title,
