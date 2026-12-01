@@ -42,7 +42,7 @@ flowchart TD
 - **Vyhledávání & metadata:** Spotify Web API (včetně plného stránkování pro alba s 50+ skladbami a dávkového načítání ISRC), zobrazení názvu alba, umělce, roku vydání, počtu skladeb a true-color ASCII náhledu cover artu v TUI.
 - **Paralelní fronta stahování:** Max 3 paralelní downloady (nastavitelné 1–5), pozastavení (`p`), obnovení (`r`), zrušení (`c`), opakování (`t`), hromadné dávkování pro velká alba.
 - **Odolnost & navazování:** Automatické opakování (3× s exponenciálním zpožděním a respektem hlavičky `Retry-After` při HTTP 429), navazování přerušených HTTP stahování přes `.part` a hlavičku `Range`.
-- **Audio & tagování:** Automatické převzorkování (např. z 24-bit/96 kHz nebo ztrátových formátů) na **FLAC 16-bit / 44.1 kHz**, ověření výstupu přes `ffprobe`, zápis tagů (`TITLE`, `ARTIST`, `ALBUM`, `ALBUMARTIST`, `DATE`, `TRACKNUMBER`, `TRACKTOTAL`, `ISRC`) a vložení předního obalu alba (`cover.jpg`).
+- **Audio & tagování:** Podpora **10 výstupních kvalit a formátů** (od **FLAC Hi-Res až 24-bit/192 kHz** bez umělého upsamplingu přes **FLAC 16-bit/44.1 kHz**, **ALAC `.m4a`**, nekomprimovaný **WAV** až po **MP3 320/192 kbps**, **Opus 256 kbps** a **AAC 256 kbps**), ověření přes `ffprobe`, zápis kompletních tagů (včetně MusicBrainz metadat) a vložení obalu alba (`cover.jpg`) do všech podporovaných formátů.
 - **Deduplikace a export:** Normalizovaná detekce duplicit podle `název + umělec + délka (±3 s)` v SQLite i na disku; automatický export `.m3u` playlistu po dokončení alba.
 
 ---
@@ -93,6 +93,7 @@ OUTPUT_DIR=~/Hudba
 MAX_CONCURRENT_DOWNLOADS=3
 PREFERRED_SOURCE=deezer
 SEARCH_PROVIDER=multi
+AUDIO_QUALITY=flac_16_441
 AUTO_YTDLP_FALLBACK=false
 AUTO_EXPORT_M3U=true
 
@@ -114,8 +115,25 @@ flacify
 flacify tui
 ```
 
+### Možnosti kvality zvuku (`AUDIO_QUALITY` / `--quality`)
+
+Kvalitu lze přepínat přímo v liště **Kam stáhnout**, v záložce **Nastavení**, v `.env` (`AUDIO_QUALITY`) nebo v CLI pomocí `--quality`:
+
+| Profil | Popis | Formát | Poznámka |
+| :--- | :--- | :--- | :--- |
+| `flac_best` | FLAC Hi-Res (nejvyšší možná) | `.flac` | Ponechá originální Hi-Res až 24-bit/192 kHz (bez falešného upsamplingu) |
+| `flac_24_96` | FLAC Hi-Res | `.flac` | Max 24-bit / 96 kHz |
+| `flac_24_48` | FLAC Studio | `.flac` | Max 24-bit / 48 kHz |
+| `flac_16_441` | FLAC CD kvalita *(výchozí)* | `.flac` | Standardní 16-bit / 44.1 kHz |
+| `alac` | Apple Lossless | `.m4a` | Až 24-bit / 96 kHz |
+| `wav` | WAV nekomprimované PCM | `.wav` | `pcm_s24le` / `pcm_s16le`, až 96 kHz |
+| `mp3_320` | MP3 320 kbps CBR | `.mp3` | `libmp3lame`, ID3 tagy + cover |
+| `mp3_192` | MP3 192 kbps CBR | `.mp3` | `libmp3lame`, ID3 tagy + cover |
+| `opus_256` | Opus 256 kbps | `.opus` | `libopus` 48 kHz, Vorbis tagy + cover |
+| `aac_256` | AAC 256 kbps | `.m4a` | `aac`, MP4 atomy + cover |
+
 ### Záložky a klávesové zkratky
-- **Vyhledávání:** Zadání dotazu (Album / Skladba / Umělec), rychlý výběr vyhledávače metadat (**Multi (iTunes + Deezer + MusicBrainz)**, **iTunes / Apple Music**, **MusicBrainz**, **Deezer**, **Spotify**, **YouTube / yt-dlp**, **DuckDuckGo**), lišta **Kam stáhnout** s interaktivním výběrem složky (`Vybrat složku…`), rychlou předvolbou (`~/Hudba`) a živým náhledem přesné cílové cesty (`Cíl uložení: ...`), **plnorozlišovací pixelový náhled obalu alba** (automaticky přes **Kitty Graphics Protocol / TGP** nebo **Sixel**, s plynulým fallbackem na Unicode půlbloky v terminálech bez grafiky), zvětšení (`v`) včetně tlačítka **Otevřít v prohlížeči**, tracklist a tlačítka *Stáhnout album*, *Stáhnout skladbu*, *Zvětšit obal [v]*, *Exportovat odkazy*.
+- **Vyhledávání:** Zadání dotazu (Album / Skladba / Umělec), rychlý výběr vyhledávače metadat (**Multi (iTunes + Deezer + MusicBrainz)**, **iTunes / Apple Music**, **MusicBrainz**, **Deezer**, **Spotify**, **YouTube / yt-dlp**, **DuckDuckGo**), lišta **Kam stáhnout** s výběrem cílové složky (`Vybrat složku…`), rychlou předvolbou (`~/Hudba`), **rychlým výběrem kvality zvuku** a živým náhledem přesné cílové cesty (`Cíl uložení: ...`), **plnorozlišovací pixelový náhled obalu alba** (automaticky přes **Kitty Graphics Protocol / TGP** nebo **Sixel**, s plynulým fallbackem na Unicode půlbloky v terminálech bez grafiky), zvětšení (`v`) včetně tlačítka **Otevřít v prohlížeči**, tracklist a tlačítka *Stáhnout album*, *Stáhnout skladbu*, *Zvětšit obal [v]*, *Exportovat odkazy*.
 - **Fronta:** Průběh každé skladby, souhrnný banner (`Staženo X/Y skladeb ve FLAC kvalitě`), přímý přechod do *FLAC Checker* pro ověření staženého souboru, ovládání zkratkami:
   - `v` — Zvětšit obal alba (modal náhled)
   - `p` — Pozastavit vybranou položku
@@ -127,7 +145,7 @@ flacify tui
   - `x` — Vyčistit dokončené položky
   - `q` — Ukončit aplikaci
 - **FLAC Checker:** Spektrální analýza (STFT pomocí `numpy` + `ffmpeg`) pro odhalení falešných transkódů z MP3/AAC, zobrazení frekvenčního ořezu (Cutoff vs Nyquist), Peak/RMS/Clipping, tagů, obalu, vykreslení barevného **spektrogramu** přímo v TUI a možnost uložení vysokorozlišovacího PNG spektrogramu (`Uložit PNG`).
-- **Nastavení:** Výběr výstupní složky (včetně dialogu `Vybrat…`), **Vyhledávač metadat** (`multi` / `itunes` / `musicbrainz` / `deezer` / `spotify` / `yt-dlp` / `duckduckgo`), počet paralelních downloadů (1–5), preferovaný zdroj audia (`deezer` / `tidal` / `yt-dlp`), přepínače auto-fallbacku a auto-exportu `.m3u` + přehled historie stažených skladeb.
+- **Nastavení:** Výběr výstupní složky (včetně dialogu `Vybrat…`), **Vyhledávač metadat** (`multi` / `itunes` / `musicbrainz` / `deezer` / `spotify` / `yt-dlp` / `duckduckgo`), **Kvalita zvuku** (`flac_best`, `flac_24_96`, `flac_24_48`, `flac_16_441`, `alac`, `wav`, `mp3_320`, `mp3_192`, `opus_256`, `aac_256`), počet paralelních downloadů (1–5), preferovaný zdroj audia (`deezer` / `tidal` / `yt-dlp`), přepínače auto-fallbacku a auto-exportu `.m3u` + přehled historie stažených skladeb.
 
 ### Náhledy TUI (SVG z Textual pilot testu)
 
@@ -169,7 +187,8 @@ Poznámka: Spotify klíče nejsou nastaveny — použit fallback
 ### 2. Stažení alba (`flacify download`)
 
 ```bash
-uv run --python 3.12 flacify download "Pink Floyd The Dark Side of the Moon" --allow-ytdlp-fallback
+flacify download "Pink Floyd The Dark Side of the Moon" --quality flac_best --allow-ytdlp-fallback
+# Další možnosti kvality: --quality flac_16_441 | flac_24_96 | flac_24_48 | alac | wav | mp3_320 | mp3_192 | opus_256 | aac_256
 ```
 
 Po dokončení aplikace uloží soubory ve struktuře:

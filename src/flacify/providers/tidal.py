@@ -125,7 +125,9 @@ class TidalProvider:
 
         return await retry_with_backoff(_search, max_retries=2)
 
-    async def resolve_stream(self, track: Track) -> StreamCandidate:
+    async def resolve_stream(
+        self, track: Track, *, quality: str = "flac_16_441"
+    ) -> StreamCandidate:
         """Resolve an unencrypted stream or raise `DRMProtectedError` for commercial DRM tracks."""
         matched = await self.find_track_match(track)
         external_url = track.tidal_url
@@ -143,6 +145,7 @@ class TidalProvider:
                 isrc=track.isrc or "",
                 artist=quote(track.artist),
                 title=quote(track.title),
+                quality=quote(quality),
             )
             return StreamCandidate(
                 provider=SourceType.TIDAL,

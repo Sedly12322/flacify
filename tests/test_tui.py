@@ -273,16 +273,28 @@ async def test_tui_search_destination_zoom_download_checker_and_settings(tmp_pat
 
                 app.save_screenshot(str(screenshot_dir / "tui_checker.svg"))
 
-                # 6. Switch to Settings tab and save max_concurrent_downloads + search_provider
+                # 6. Switch to Settings tab and save max_concurrent_downloads + search_provider + audio_quality
                 await pilot.click("#--content-tab-settings-tab")
                 await pilot.pause(0.3)
                 app.query_one("#setting-max-concurrent").value = "2"
                 app.query_one("#setting-search-provider").value = "itunes"
+                app.query_one("#setting-audio-quality").value = "flac_best"
                 await pilot.click("#save-settings-btn")
                 await pilot.pause(0.2)
                 assert settings.max_concurrent_downloads == 2
                 assert settings.search_provider == "itunes"
+                assert settings.audio_quality == "flac_best"
                 assert app.query_one("#search-provider").value == "itunes"
+                assert app.query_one("#dest-quality").value == "flac_best"
+
+                # 7. Switch back to Search tab and change quick quality selector -> persists & syncs
+                await pilot.click("#--content-tab-search-tab")
+                await pilot.pause(0.2)
+                app.query_one("#dest-quality").value = "mp3_320"
+                await pilot.pause(0.2)
+                assert settings.audio_quality == "mp3_320"
+                assert app.query_one("#setting-audio-quality").value == "mp3_320"
+                assert "MP3 320 kbps" in str(app.query_one("#dest-preview").render())
         finally:
             await dm.close()
             await deezer.close()

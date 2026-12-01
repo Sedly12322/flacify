@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from mutagen.flac import FLAC
+from mutagen.flac import FLAC, Picture
+from mutagen.mp3 import MP3
+from mutagen.mp4 import MP4
+from mutagen.oggopus import OggOpus
+from mutagen.wave import WAVE
+from PIL import Image
 from pydantic import BaseModel, Field
 
 from flacify.core.audio import AudioProcessor
@@ -40,39 +47,112 @@ class FlacCheckReport(BaseModel):
     spectrogram_db: list[list[float]] = Field(default_factory=list)
 
 
+def _cover_dims_from_bytes(data: bytes) -> str | None:
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            return f"{img.width}×{img.height}"
+    except Exception:
+        return None
+
+
 def _read_flac_metadata(path: Path) -> tuple[dict[str, str], bool, str | None]:
-    """Read Vorbis tags and embedded picture info when the file is FLAC."""
+    """Read metadata tags and embedded cover art info from FLAC, MP3, M4A, Opus, or WAV."""
     tags: dict[str, str] = {}
     has_cover = False
     cover_dims: str | None = None
-    if path.suffix.lower() != ".flac":
-        return tags, has_cover, cover_dims
+    ext = path.suffix.lower()
+
+    vorbis_keys = (
+        "TITLE",
+        "ARTIST",
+        "ALBUM",
+        "ALBUMARTIST",
+        "DATE",
+        "TRACKNUMBER",
+        "TRACKTOTAL",
+        "ISRC",
+        "GENRE",
+        "LABEL",
+        "CATALOGNUMBER",
+        "BARCODE",
+        "MUSICBRAINZ_ALBUMID",
+    )
 
     try:
-        flac = FLAC(path)
-        for key in (
-            "TITLE",
-            "ARTIST",
-            "ALBUM",
-            "ALBUMARTIST",
-            "DATE",
-            "TRACKNUMBER",
-            "TRACKTOTAL",
-            "ISRC",
-            "GENRE",
-            "LABEL",
-            "CATALOGNUMBER",
-            "BARCODE",
-            "MUSICBRAINZ_ALBUMID",
-        ):
-            vals = flac.get(key.lower()) or flac.get(key)
-            if vals:
-                tags[key] = str(vals[0])
-        if flac.pictures:
-            has_cover = True
-            pic = flac.pictures[0]
-            if pic.width and pic.height:
-                cover_dims = f"{pic.width}×{pic.height}"
+        if ext == ".flac":
+            flac = FLAC(path)
+            for key in vorbis_keys:
+                vals = flac.get(key.lower()) or flac.get(key)
+                if vals:
+                    tags[key] = str(vals[0])
+            if flac.pictures:
+                has_cover = True
+                pic = flac.pictures[0]
+                if pic.width and pic.height:
+                    cover_dims = f"{pic.width}×{pic.height}"
+        elif ext in {".mp3", ".wav"}:
+            audio = MP3(path) if ext == ".mp3" else WAVE(path)
+            id3 = audio.tags
+            if id3 is not None:
+                id3_map = {
+                    "TITLE": "TIT2",
+                    "ARTIST": "TPE1",
+                    "ALBUM": "TALB",
+                    "ALBUMARTIST": "TPE2",
+                    "DATE": "TDRC",
+                    "TRACKNUMBER": "TRCK",
+                    "GENRE": "TCON",
+                    "ISRC": "TSRC",
+                    "LABEL": "TPUB",
+                }
+                for out_k, frame_id in id3_map.items():
+                    frame = id3.get(frame_id)
+                    if frame and getattr(frame, "text", None):
+                        tags[out_k] = str(frame.text[0])
+                apics = id3.getall("APIC")
+                if apics:
+                    has_cover = True
+                    cover_dims = _cover_dims_from_bytes(apics[0].data)
+        elif ext == ".m4a":
+            mp4 = MP4(path)
+            mp4_map = {
+                "TITLE": "\xa9nam",
+                "ARTIST": "\xa9ART",
+                "ALBUM": "\xa9alb",
+                "ALBUMARTIST": "aART",
+                "DATE": "\xa9day",
+                "GENRE": "\xa9gen",
+            }
+            for out_k, atom in mp4_map.items():
+                vals = mp4.get(atom)
+                if vals:
+                    tags[out_k] = str(vals[0])
+            trkn = mp4.get("trkn")
+            if trkn and isinstance(trkn[0], tuple):
+                tags["TRACKNUMBER"] = str(trkn[0][0])
+            isrc_vals = mp4.get("----:com.apple.iTunes:ISRC")
+            if isrc_vals:
+                raw_isrc = isrc_vals[0]
+                tags["ISRC"] = raw_isrc.decode("utf-8", errors="replace") if isinstance(raw_isrc, bytes) else str(raw_isrc)
+            covr = mp4.get("covr")
+            if covr:
+                has_cover = True
+                cover_dims = _cover_dims_from_bytes(bytes(covr[0]))
+        elif ext == ".opus":
+            opus = OggOpus(path)
+            for key in vorbis_keys:
+                vals = opus.get(key.lower()) or opus.get(key)
+                if vals:
+                    tags[key] = str(vals[0])
+            pic_b64 = opus.get("metadata_block_picture") or opus.get("METADATA_BLOCK_PICTURE")
+            if pic_b64:
+                has_cover = True
+                try:
+                    pic = Picture(base64.b64decode(pic_b64[0]))
+                    if pic.width and pic.height:
+                        cover_dims = f"{pic.width}×{pic.height}"
+                except Exception:
+                    pass
     except Exception:
         pass
     return tags, has_cover, cover_dims

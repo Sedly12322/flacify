@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 import respx
 from mutagen.flac import FLAC
+from mutagen.mp3 import MP3
 from PIL import Image
 
 from flacify.config import Settings
@@ -17,7 +18,7 @@ from flacify.core.audio import AudioProcessor
 from flacify.core.downloader import DownloadManager
 from flacify.core.tagger import FlacTagger
 from flacify.db.repository import SQLiteRepository
-from flacify.models import Album, DownloadStatus, SourceType, StreamCandidate, Track
+from flacify.models import Album, AudioQuality, DownloadStatus, SourceType, StreamCandidate, Track
 from flacify.providers.deezer import DeezerProvider
 from flacify.providers.tidal import TidalProvider
 from flacify.providers.ytdlp_provider import YtDlpProvider
@@ -38,6 +39,7 @@ async def _make_test_flac(path: Path, sample_rate: int = 96000) -> bytes:
         "flac",
         "-sample_fmt",
         "s32" if sample_rate > 44100 else "s16",
+        *(["-bits_per_raw_sample", "24"] if sample_rate > 44100 else []),
         str(path),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -376,6 +378,74 @@ async def test_pause_resume_and_cancel(tmp_path: Path):
             await dm.wait_all()
             assert it_p.status == DownloadStatus.COMPLETED
             assert it_c.status == DownloadStatus.CANCELLED
+        finally:
+            await dm.close()
+            await deezer.close()
+            await repo.close()
+
+
+async def test_download_manager_hires_flac_and_mp3_320(tmp_path: Path):
+    flac_96k = await _make_test_flac(tmp_path / "src_96.flac", sample_rate=96000)
+    cover_bytes = _make_cover_jpeg()
+
+    with _RangeTestServer(flac_96k, cover_bytes) as srv:
+        settings = Settings(
+            output_dir=tmp_path / "Hudba",
+            db_path=tmp_path / "db.sqlite",
+            audio_quality="flac_16_441",
+        )
+        repo = SQLiteRepository(settings.db_path)
+        await repo.init()
+        deezer = _FakeDeezerDirect(f"{srv.base_url}/track.flac")
+        dm = DownloadManager(
+            settings=settings,
+            repo=repo,
+            deezer=deezer,
+            tidal=TidalProvider(),
+            ytdlp=YtDlpProvider(),
+        )
+        try:
+            track = Track(
+                id="hq1",
+                title="Echoes",
+                artist="Pink Floyd",
+                album="Meddle",
+                year="1971",
+                track_number=1,
+                total_tracks=1,
+                duration_s=1,
+                cover_url=f"{srv.base_url}/cover.jpg",
+            )
+            alb = Album(
+                id="meddle",
+                title="Meddle",
+                artist="Pink Floyd",
+                year="1971",
+                total_tracks=1,
+                cover_url=f"{srv.base_url}/cover.jpg",
+                tracks=[track],
+            )
+
+            # 1) Hi-Res FLAC Best preserves 24-bit/96kHz
+            b_hi, items_hi = await dm.enqueue_album(alb, quality=AudioQuality.FLAC_BEST.value)
+            await dm.wait_all()
+            assert items_hi[0].status == DownloadStatus.COMPLETED
+            p_hi = Path(items_hi[0].output_path or "")
+            assert p_hi.suffix == ".flac"
+            specs_hi = await dm.audio.probe(p_hi)
+            assert specs_hi.sample_rate == 96000
+            assert specs_hi.bit_depth == 24
+            assert dm.get_batch_summary(b_hi) == "Staženo 1/1 skladeb ve FLAC kvalitě (FLAC Best)"
+
+            # 2) Same track requested in MP3 320 kbps is NOT skipped as duplicate of FLAC and outputs .mp3
+            b_mp3, items_mp3 = await dm.enqueue_album(alb, quality=AudioQuality.MP3_320.value)
+            await dm.wait_all()
+            assert items_mp3[0].status == DownloadStatus.COMPLETED
+            p_mp3 = Path(items_mp3[0].output_path or "")
+            assert p_mp3.suffix == ".mp3"
+            mp3_tags = MP3(p_mp3)
+            assert str(mp3_tags.tags["TIT2"]) == "Echoes"
+            assert dm.get_batch_summary(b_mp3) == "Staženo 1/1 skladeb (MP3 320 kbps)"
         finally:
             await dm.close()
             await deezer.close()

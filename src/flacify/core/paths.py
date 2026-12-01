@@ -36,12 +36,13 @@ def build_album_dir(
     return output_dir / safe_artist / folder_name
 
 
-def build_track_path(output_dir: Path, track: Track) -> Path:
-    """Return target `.flac` file path inside the formatted album directory."""
+def build_track_path(output_dir: Path, track: Track, extension: str = "flac") -> Path:
+    """Return target audio file path inside the formatted album directory."""
     album_artist = track.album_artist or track.artist
     album_dir = build_album_dir(output_dir, album_artist, track.album, track.year)
     safe_title = sanitize_filename(track.title)
-    filename = f"{track.track_number:02d} - {safe_title}.flac"
+    ext = extension.lstrip(".").lower() or "flac"
+    filename = f"{track.track_number:02d} - {safe_title}.{ext}"
     return album_dir / filename
 
 

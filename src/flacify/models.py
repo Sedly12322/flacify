@@ -21,6 +21,21 @@ class SourceType(StrEnum):
     DUCKDUCKGO = "duckduckgo"
 
 
+class AudioQuality(StrEnum):
+    """Supported output audio quality and format profiles."""
+
+    FLAC_BEST = "flac_best"
+    FLAC_24_96 = "flac_24_96"
+    FLAC_24_48 = "flac_24_48"
+    FLAC_16_441 = "flac_16_441"
+    ALAC = "alac"
+    WAV = "wav"
+    MP3_320 = "mp3_320"
+    MP3_192 = "mp3_192"
+    OPUS_256 = "opus_256"
+    AAC_256 = "aac_256"
+
+
 class DownloadStatus(StrEnum):
     PENDING = "pending"
     DOWNLOADING = "downloading"
@@ -186,6 +201,7 @@ class QueueItem(BaseModel):
     total_bytes: int | None = None
     allow_ytdlp_fallback: bool = False
     preferred_source_override: SourceType | None = None
+    quality_override: str | None = None
     extra: dict[str, Any] = Field(default_factory=dict)
 
     @property
@@ -206,5 +222,6 @@ class AppSettingsModel(BaseModel):
     max_concurrent_downloads: int = 3
     preferred_source: str = "deezer"
     search_provider: str = "multi"
+    audio_quality: str = "flac_16_441"
     auto_ytdlp_fallback: bool = False
     auto_export_m3u: bool = True

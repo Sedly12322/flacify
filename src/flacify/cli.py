@@ -14,7 +14,7 @@ from rich.table import Table
 
 from flacify import __version__
 from flacify.config import Settings
-from flacify.core.audio import AudioProcessor
+from flacify.core.audio import AudioProcessor, get_quality_profile
 from flacify.core.checker import SUPPORTED_AUDIO_EXTENSIONS, FlacChecker
 from flacify.core.downloader import DownloadManager
 from flacify.core.exporter import export_links_no_download
@@ -23,7 +23,7 @@ from flacify.core.paths import sanitize_filename
 from flacify.core.search_service import SearchService
 from flacify.core.tagger import FlacTagger
 from flacify.db.repository import SQLiteRepository
-from flacify.models import DownloadStatus, SourceType
+from flacify.models import AudioQuality, DownloadStatus, SourceType
 from flacify.providers.deezer import DeezerProvider
 from flacify.providers.duckduckgo import DuckDuckGoProvider
 from flacify.providers.itunes import ITunesProvider
@@ -54,6 +54,8 @@ async def _build_runtime(settings: Settings):
         settings.output_dir = Path(str(overrides["output_dir"])).expanduser()
     if "search_provider" in overrides:
         settings.search_provider = str(overrides["search_provider"])  # type: ignore[assignment]
+    if "audio_quality" in overrides:
+        settings.audio_quality = str(overrides["audio_quality"])  # type: ignore[assignment]
 
     spotify = SpotifyClient(settings.spotify_client_id, settings.spotify_client_secret)
     deezer = DeezerProvider(
@@ -166,10 +168,15 @@ async def _cmd_download(args: argparse.Namespace, settings: Settings) -> int:
         settings.preferred_source = args.source
     if args.allow_ytdlp_fallback:
         settings.auto_ytdlp_fallback = True
+    cli_quality = getattr(args, "quality", None)
+    if cli_quality:
+        settings.audio_quality = cli_quality
 
     repo, spotify, deezer, tidal, itunes, musicbrainz, ddg, search_service, downloader = (
         await _build_runtime(settings)
     )
+    if cli_quality:
+        settings.audio_quality = cli_quality
     try:
         res = await search_service.search(
             args.query,
@@ -195,9 +202,11 @@ async def _cmd_download(args: argparse.Namespace, settings: Settings) -> int:
                 tracks=res.tracks,
             )
 
+        q_profile = get_quality_profile(settings.audio_quality)
         console.print(
             f"[bold cyan]{album.artist} — {album.title}[/bold cyan] "
-            f"({album.resolved_year or '?'}, {len(album.tracks)} skladeb)"
+            f"({album.resolved_year or '?'}, {len(album.tracks)} skladeb, "
+            f"kvalita: {q_profile.short_label})"
         )
 
         with Progress(
@@ -224,6 +233,7 @@ async def _cmd_download(args: argparse.Namespace, settings: Settings) -> int:
                 album,
                 allow_ytdlp_fallback=args.allow_ytdlp_fallback,
                 preferred_source=SourceType(args.source) if args.source else None,
+                quality=settings.audio_quality,
             )
             for item in items:
                 task_ids[item.id] = progress.add_task(
@@ -309,14 +319,27 @@ async def _cmd_verify(args: argparse.Namespace) -> int:
         title = report.tags.get("TITLE", "?")
         artist = report.tags.get("ARTIST", "?")
         album = report.tags.get("ALBUM", "?")
-        ok = report.is_standard_16_441 and report.is_true_lossless
+        ok = report.is_true_lossless
         if not ok:
             all_ok = False
-        verdict_style = "green" if report.is_true_lossless else ("yellow" if report.verdict_code == "SUSPECTED_320" else "red")
+        verdict_style = (
+            "green"
+            if report.is_true_lossless
+            else ("yellow" if report.verdict_code == "SUSPECTED_320" else "red")
+        )
+        quality_str = (
+            f"{report.specs.bit_depth}bit / {report.specs.sample_rate}Hz"
+            if report.specs.bit_depth
+            else (
+                f"{report.specs.bitrate // 1000}kbps / {report.specs.sample_rate}Hz"
+                if report.specs.bitrate
+                else f"{report.specs.sample_rate}Hz"
+            )
+        )
         table.add_row(
             fpath.name,
             report.specs.codec.upper(),
-            f"{report.specs.bit_depth or '?'}bit / {report.specs.sample_rate}Hz",
+            quality_str,
             f"{report.cutoff_hz / 1000.0:.1f} kHz",
             f"{title} / {artist} / {album}",
             "ANO" if report.has_cover_art else "NE",
@@ -361,6 +384,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_dl.add_argument("query", help="Název alba nebo skladby")
     p_dl.add_argument("--provider", choices=provider_choices, default=None, help="Vyhledávač metadat")
     p_dl.add_argument("--source", choices=["deezer", "tidal", "yt-dlp"], default=None)
+    p_dl.add_argument(
+        "--quality",
+        choices=[q.value for q in AudioQuality],
+        default=None,
+        help="Cílová kvalita/formát (výchozí: flac_16_441)",
+    )
     p_dl.add_argument("--allow-ytdlp-fallback", action="store_true")
     p_dl.add_argument("--output", default=None, help="Výstupní složka (výchozí: Hudba)")
 

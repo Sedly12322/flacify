@@ -26,7 +26,12 @@ from textual.widgets import (
 )
 
 from flacify.config import Settings
-from flacify.core.audio import AudioProcessor
+from flacify.core.audio import (
+    QUALITY_COMPACT_OPTIONS,
+    QUALITY_SELECT_OPTIONS,
+    AudioProcessor,
+    get_quality_profile,
+)
 from flacify.core.checker import SUPPORTED_AUDIO_EXTENSIONS, FlacChecker, FlacCheckReport
 from flacify.core.downloader import DownloadManager
 from flacify.core.exporter import export_album_m3u, export_links_no_download
@@ -65,7 +70,7 @@ def _status_label(status: DownloadStatus) -> str:
     mapping = {
         DownloadStatus.PENDING: "Čeká",
         DownloadStatus.DOWNLOADING: "Stahuji",
-        DownloadStatus.CONVERTING: "FLAC 16/44.1",
+        DownloadStatus.CONVERTING: "Konverze",
         DownloadStatus.TAGGING: "Tagování",
         DownloadStatus.PAUSED: "Pozastaveno",
         DownloadStatus.COMPLETED: "Hotovo",
@@ -80,8 +85,8 @@ def _status_label(status: DownloadStatus) -> str:
 class FlacifyApp(App[None]):
     """Flacify Textual TUI with Search, Queue, FLAC Checker, and Settings tabs."""
 
-    TITLE = "Flacify — FLAC Hudební Manager"
-    SUB_TITLE = "16-bit / 44.1 kHz FLAC • Multi / iTunes / MusicBrainz / Deezer / Spotify"
+    TITLE = "Flacify — Hudební Manager"
+    SUB_TITLE = "FLAC Hi-Res / CD • ALAC • WAV • MP3 • Opus • AAC"
     CSS_PATH = "styles.tcss"
 
     BINDINGS = [
@@ -171,6 +176,12 @@ class FlacifyApp(App[None]):
                         value=str(self.settings.output_dir),
                         id="dest-dir-input",
                         placeholder="Cesta k cílové složce (např. ~/Hudba)",
+                    )
+                    yield Select(
+                        QUALITY_COMPACT_OPTIONS,
+                        value=self.settings.audio_quality,
+                        id="dest-quality",
+                        allow_blank=False,
                     )
                     yield Button("Vybrat složku…", id="browse-dest-btn")
                     yield Button("~/Hudba", id="preset-hudba-btn")
@@ -301,13 +312,21 @@ class FlacifyApp(App[None]):
                             classes="setting-input",
                         )
                     with Horizontal(classes="setting-row"):
+                        yield Label("Kvalita zvuku:", classes="setting-label")
+                        yield Select(
+                            QUALITY_SELECT_OPTIONS,
+                            value=self.settings.audio_quality,
+                            id="setting-audio-quality",
+                            allow_blank=False,
+                            classes="setting-input",
+                        )
+                    with Horizontal(classes="setting-row"):
                         yield Label("Auto yt-dlp fallback:", classes="setting-label")
                         yield Switch(
                             value=self.settings.auto_ytdlp_fallback,
                             id="setting-auto-ytdlp",
                         )
-                    with Horizontal(classes="setting-row"):
-                        yield Label("Auto export .m3u playlistu:", classes="setting-label")
+                        yield Label("Auto export .m3u:", classes="setting-label-inline")
                         yield Switch(
                             value=self.settings.auto_export_m3u,
                             id="setting-auto-m3u",
@@ -333,16 +352,16 @@ class FlacifyApp(App[None]):
 
     def _resolved_dest_preview(self) -> str:
         base = self.settings.output_dir.expanduser()
+        q_label = get_quality_profile(self.settings.audio_quality).short_label
         if self._selected_album:
-            return str(
-                build_album_dir(
-                    base,
-                    self._selected_album.artist,
-                    self._selected_album.title,
-                    self._selected_album.resolved_year,
-                )
+            dest_dir = build_album_dir(
+                base,
+                self._selected_album.artist,
+                self._selected_album.title,
+                self._selected_album.resolved_year,
             )
-        return f"{base}/{{Umělec}}/{{Album}} ({{Rok}})"
+            return f"{dest_dir}  •  Kvalita: {q_label}"
+        return f"{base}/{{Umělec}}/{{Album}} ({{Rok}})  •  Kvalita: {q_label}"
 
     def _refresh_dest_preview(self) -> None:
         self.query_one("#dest-preview", Static).update(
@@ -378,6 +397,8 @@ class FlacifyApp(App[None]):
             self.settings.preferred_source = str(overrides["preferred_source"])
         if "search_provider" in overrides:
             self.settings.search_provider = str(overrides["search_provider"])
+        if "audio_quality" in overrides:
+            self.settings.audio_quality = str(overrides["audio_quality"])  # type: ignore[assignment]
         if "auto_ytdlp_fallback" in overrides:
             self.settings.auto_ytdlp_fallback = bool(overrides["auto_ytdlp_fallback"])
         if "auto_export_m3u" in overrides:
@@ -473,6 +494,8 @@ class FlacifyApp(App[None]):
         )
         self.query_one("#search-provider", Select).value = self.settings.search_provider
         self.query_one("#setting-search-provider", Select).value = self.settings.search_provider
+        self.query_one("#dest-quality", Select).value = self.settings.audio_quality
+        self.query_one("#setting-audio-quality", Select).value = self.settings.audio_quality
         self.query_one("#setting-source", Select).value = self.settings.preferred_source
         self.query_one("#setting-auto-ytdlp", Switch).value = self.settings.auto_ytdlp_fallback
         self.query_one("#setting-auto-m3u", Switch).value = self.settings.auto_export_m3u
@@ -493,6 +516,21 @@ class FlacifyApp(App[None]):
         val = event.value.strip() or "Hudba"
         await self._apply_output_dir(Path(val))
         self.notify(f"Cílová složka nastavena na: {self.settings.output_dir}", severity="information")
+
+    @on(Select.Changed, "#dest-quality")
+    async def _on_dest_quality_changed(self, event: Select.Changed) -> None:
+        if event.value is None:
+            return
+        quality = str(event.value)
+        if quality == self.settings.audio_quality:
+            return
+        self.settings.audio_quality = quality  # type: ignore[assignment]
+        setting_q = self.query_one("#setting-audio-quality", Select)
+        if setting_q.value != quality:
+            setting_q.value = quality
+        self._refresh_dest_preview()
+        if self.repo is not None:
+            await self.repo.save_setting("audio_quality", quality)
 
     @on(Button.Pressed, "#preset-hudba-btn")
     async def _on_preset_hudba(self) -> None:
@@ -582,14 +620,17 @@ class FlacifyApp(App[None]):
         table.clear()
         for r in rows:
             sr = r.get("sample_rate") or 44100
-            bd = r.get("bit_depth") or 16
+            bd = r.get("bit_depth")
+            fpath = str(r.get("file_path", ""))
+            ext = Path(fpath).suffix.lstrip(".").upper() or "FLAC"
+            q_txt = f"{ext} {bd}b/{sr/1000:.1f}k" if bd else f"{ext} {sr/1000:.1f}k"
             table.add_row(
                 str(r.get("title", ""))[:28],
                 str(r.get("artist", ""))[:20],
                 str(r.get("album", ""))[:24],
                 str(r.get("source", "")),
-                f"{bd}b/{sr/1000:.1f}k",
-                str(r.get("file_path", ""))[:45],
+                q_txt,
+                fpath[:45],
             )
 
     # ------------------------------------------------------------------
@@ -794,7 +835,9 @@ class FlacifyApp(App[None]):
             self.notify("Nejprve vyberte album.", severity="warning")
             return
         await self._sync_dest_before_enqueue()
-        batch_id, items = await self.downloader.enqueue_album(self._selected_album)
+        batch_id, items = await self.downloader.enqueue_album(
+            self._selected_album, quality=self.settings.audio_quality
+        )
         self._last_batch_id = batch_id
         self._refresh_queue_table()
         self.query_one(TabbedContent).active = "queue-tab"
@@ -815,7 +858,9 @@ class FlacifyApp(App[None]):
         if not self._selected_track:
             self.notify("Vyberte skladbu z tracklistu.", severity="warning")
             return
-        await self.downloader.enqueue_track(self._selected_track)
+        await self.downloader.enqueue_track(
+            self._selected_track, quality=self.settings.audio_quality
+        )
         self._refresh_queue_table()
         self.query_one(TabbedContent).active = "queue-tab"
 
@@ -1090,6 +1135,9 @@ class FlacifyApp(App[None]):
         search_provider = str(
             self.query_one("#setting-search-provider", Select).value or "multi"
         )
+        audio_quality = str(
+            self.query_one("#setting-audio-quality", Select).value or "flac_16_441"
+        )
         auto_yt = bool(self.query_one("#setting-auto-ytdlp", Switch).value)
         auto_m3u = bool(self.query_one("#setting-auto-m3u", Switch).value)
 
@@ -1097,6 +1145,7 @@ class FlacifyApp(App[None]):
         self.settings.max_concurrent_downloads = max_conc
         self.settings.preferred_source = source  # type: ignore[assignment]
         self.settings.search_provider = search_provider  # type: ignore[assignment]
+        self.settings.audio_quality = audio_quality  # type: ignore[assignment]
         self.settings.auto_ytdlp_fallback = auto_yt
         self.settings.auto_export_m3u = auto_m3u
         if self.search_service is not None:
@@ -1104,6 +1153,10 @@ class FlacifyApp(App[None]):
         search_sel = self.query_one("#search-provider", Select)
         if search_sel.value != search_provider:
             search_sel.value = search_provider
+        dest_q_sel = self.query_one("#dest-quality", Select)
+        if dest_q_sel.value != audio_quality:
+            dest_q_sel.value = audio_quality
+        self._refresh_dest_preview()
         if self.downloader:
             self.downloader.set_max_concurrent(max_conc)
 
@@ -1112,6 +1165,7 @@ class FlacifyApp(App[None]):
             await self.repo.save_setting("max_concurrent_downloads", max_conc)
             await self.repo.save_setting("preferred_source", source)
             await self.repo.save_setting("search_provider", search_provider)
+            await self.repo.save_setting("audio_quality", audio_quality)
             await self.repo.save_setting("auto_ytdlp_fallback", auto_yt)
             await self.repo.save_setting("auto_export_m3u", auto_m3u)
 

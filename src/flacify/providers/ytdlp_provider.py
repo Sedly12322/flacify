@@ -121,22 +121,32 @@ class YtDlpProvider:
             albums=albums,
         )
 
+    @staticmethod
+    def _format_selector(quality: str | None) -> str:
+        if quality == "opus_256":
+            return "bestaudio[acodec^=opus]/bestaudio/best"
+        if quality == "aac_256":
+            return "bestaudio[acodec^=mp4a]/bestaudio/best"
+        return "bestaudio/best"
+
     def _download_sync(
         self,
         track: Track,
         temp_dir: Path,
         progress_cb: Callable[[float, int, int | None], None] | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        quality: str | None = None,
     ) -> tuple[Path, str]:
         temp_dir.mkdir(parents=True, exist_ok=True)
         target_query = track.youtube_url or f"ytsearch1:{track.artist} - {track.title} audio"
         outtmpl = str(temp_dir / f"{track.id}.%(ext)s")
+        fmt_selector = self._format_selector(quality)
 
         # Step 1: Extract info WITHOUT downloading to strictly verify non-DRM
         probe_opts = {
             "quiet": True,
             "no_warnings": True,
-            "format": "bestaudio/best",
+            "format": fmt_selector,
             "noplaylist": True,
         }
         with self._ydl_cls(probe_opts) as ydl:
@@ -168,7 +178,7 @@ class YtDlpProvider:
         dl_opts = {
             "quiet": True,
             "no_warnings": True,
-            "format": "bestaudio/best",
+            "format": fmt_selector,
             "outtmpl": outtmpl,
             "noplaylist": True,
             "continuedl": True,
@@ -200,8 +210,9 @@ class YtDlpProvider:
         temp_dir: Path,
         progress_cb: Callable[[float, int, int | None], None] | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        quality: str | None = None,
     ) -> tuple[Path, str]:
         """Download best non-DRM audio stream via yt-dlp in a worker thread."""
         return await asyncio.to_thread(
-            self._download_sync, track, temp_dir, progress_cb, cancel_check
+            self._download_sync, track, temp_dir, progress_cb, cancel_check, quality
         )

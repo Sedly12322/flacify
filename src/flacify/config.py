@@ -39,6 +39,18 @@ class Settings(BaseSettings):
     search_provider: Literal[
         "multi", "itunes", "musicbrainz", "deezer", "spotify", "yt-dlp", "duckduckgo"
     ] = "multi"
+    audio_quality: Literal[
+        "flac_best",
+        "flac_24_96",
+        "flac_24_48",
+        "flac_16_441",
+        "alac",
+        "wav",
+        "mp3_320",
+        "mp3_192",
+        "opus_256",
+        "aac_256",
+    ] = "flac_16_441"
     auto_ytdlp_fallback: bool = False
     auto_export_m3u: bool = True
 
@@ -71,6 +83,26 @@ class Settings(BaseSettings):
         valid = {"multi", "itunes", "musicbrainz", "deezer", "spotify", "yt-dlp", "duckduckgo"}
         if normalized not in valid:
             raise ValueError(f"search_provider must be one of: {', '.join(sorted(valid))}")
+        return normalized
+
+    @field_validator("audio_quality", mode="before")
+    @classmethod
+    def _normalize_audio_quality(cls, value: str) -> str:
+        normalized = str(value).strip().lower()
+        valid = {
+            "flac_best",
+            "flac_24_96",
+            "flac_24_48",
+            "flac_16_441",
+            "alac",
+            "wav",
+            "mp3_320",
+            "mp3_192",
+            "opus_256",
+            "aac_256",
+        }
+        if normalized not in valid:
+            raise ValueError(f"audio_quality must be one of: {', '.join(sorted(valid))}")
         return normalized
 
     @property

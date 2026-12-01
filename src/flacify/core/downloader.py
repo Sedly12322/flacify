@@ -3,28 +3,50 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import httpx
 
 from flacify.config import Settings
-from flacify.core.audio import AudioProcessor
+from flacify.core.audio import AudioProcessor, get_quality_profile
 from flacify.core.exporter import export_album_m3u
 from flacify.core.paths import build_album_dir, build_track_path, make_dedup_key
 from flacify.core.rate_limit import retry_with_backoff
 from flacify.core.tagger import FlacTagger
 from flacify.db.repository import SQLiteRepository
 from flacify.exceptions import DRMProtectedError, FlacifyError, RateLimitError, SourceUnavailableError
-from flacify.models import Album, DownloadStatus, QueueItem, SourceType, StreamCandidate, Track
+from flacify.models import (
+    Album,
+    AudioQuality,
+    DownloadStatus,
+    QueueItem,
+    SourceType,
+    StreamCandidate,
+    Track,
+)
 from flacify.providers.deezer import DeezerProvider
 from flacify.providers.tidal import TidalProvider
 from flacify.providers.ytdlp_provider import YtDlpProvider
 
 logger = logging.getLogger(__name__)
+
+
+def _supports_kwarg(fn: Any, kwarg: str) -> bool:
+    """Return True if callable `fn` accepts `kwarg` explicitly or via `**kwargs`."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg:
+            return True
+    return False
 
 
 @dataclass
@@ -36,6 +58,7 @@ class BatchTracker:
     album_artist: str
     album_year: str | None
     total_tracks: int
+    quality: AudioQuality = AudioQuality.FLAC_16_441
     item_ids: list[str] = field(default_factory=list)
     completed_files: list[tuple[Track, Path]] = field(default_factory=list)
     m3u_path: Path | None = None
@@ -138,14 +161,25 @@ class DownloadManager:
             except Exception as exc:
                 logger.debug("Queue callback error: %s", exc)
 
-    def _is_in_active_queue(self, track: Track, exclude_id: str | None = None) -> bool:
+    def _is_in_active_queue(
+        self,
+        track: Track,
+        exclude_id: str | None = None,
+        quality: str | None = None,
+    ) -> bool:
         target_key = make_dedup_key(track.title, track.artist)
+        target_profile = get_quality_profile(quality or self.settings.audio_quality)
         for qid, existing in self.items.items():
             if qid == exclude_id or existing.status in {
                 DownloadStatus.CANCELLED,
                 DownloadStatus.FAILED,
                 DownloadStatus.BLOCKED_DRM,
             }:
+                continue
+            existing_profile = get_quality_profile(
+                existing.quality_override or self.settings.audio_quality
+            )
+            if existing_profile.id != target_profile.id:
                 continue
             if make_dedup_key(existing.track.title, existing.track.artist) == target_key:
                 if (
@@ -158,7 +192,10 @@ class DownloadManager:
 
     async def _check_duplicate(self, item: QueueItem) -> str | None:
         """Return reason string if track is already downloaded or present on disk."""
-        target_path = build_track_path(self.settings.output_dir, item.track)
+        profile = get_quality_profile(item.quality_override or self.settings.audio_quality)
+        target_path = build_track_path(
+            self.settings.output_dir, item.track, extension=profile.extension
+        )
         if target_path.exists() and target_path.stat().st_size > 0:
             return f"Soubor již existuje: {target_path}"
         if self.repo is not None:
@@ -167,7 +204,7 @@ class DownloadManager:
             )
             if dup is not None:
                 dup_path = Path(str(dup["file_path"]))
-                if dup_path.exists():
+                if dup_path.exists() and dup_path.suffix.lower() == target_path.suffix.lower():
                     return f"Duplicitní skladba v historii: {dup_path}"
         return None
 
@@ -177,9 +214,11 @@ class DownloadManager:
         *,
         allow_ytdlp_fallback: bool | None = None,
         preferred_source: SourceType | None = None,
+        quality: str | None = None,
         batch_id: str | None = None,
     ) -> QueueItem:
         """Add a single track to the download queue and start processing."""
+        resolved_quality = quality or self.settings.audio_quality
         item = QueueItem(
             batch_id=batch_id,
             track=track,
@@ -190,8 +229,9 @@ class DownloadManager:
                 else allow_ytdlp_fallback
             ),
             preferred_source_override=preferred_source,
+            quality_override=resolved_quality,
         )
-        if self._is_in_active_queue(track):
+        if self._is_in_active_queue(track, quality=resolved_quality):
             item.status = DownloadStatus.SKIPPED_DUPLICATE
             item.progress = 100.0
             item.error_message = "Duplicitní skladba již je ve frontě."
@@ -216,16 +256,19 @@ class DownloadManager:
         *,
         allow_ytdlp_fallback: bool | None = None,
         preferred_source: SourceType | None = None,
+        quality: str | None = None,
     ) -> tuple[str, list[QueueItem]]:
         """Enqueue all tracks in an album (supports 50+ track albums in batches)."""
         batch_id = uuid4().hex[:10]
         tracks = album.tracks or []
+        resolved_profile = get_quality_profile(quality or self.settings.audio_quality)
         tracker = BatchTracker(
             batch_id=batch_id,
             album_title=album.title,
             album_artist=album.artist,
             album_year=album.resolved_year,
             total_tracks=len(tracks),
+            quality=resolved_profile.id,
         )
         self._batches[batch_id] = tracker
 
@@ -247,11 +290,14 @@ class DownloadManager:
                 track,
                 allow_ytdlp_fallback=allow_ytdlp_fallback,
                 preferred_source=preferred_source,
+                quality=resolved_profile.id.value,
                 batch_id=batch_id,
             )
             tracker.item_ids.append(item.id)
             if item.status == DownloadStatus.SKIPPED_DUPLICATE:
-                target = build_track_path(self.settings.output_dir, track)
+                target = build_track_path(
+                    self.settings.output_dir, track, extension=resolved_profile.extension
+                )
                 if target.exists():
                     tracker.completed_files.append((track, target))
             enqueued.append(item)
@@ -360,7 +406,12 @@ class DownloadManager:
             if qid in self.items
             and self.items[qid].status in {DownloadStatus.COMPLETED, DownloadStatus.SKIPPED_DUPLICATE}
         )
-        return f"Staženo {done_ok}/{tracker.total_tracks} skladeb ve FLAC kvalitě"
+        if tracker.quality == AudioQuality.FLAC_16_441:
+            return f"Staženo {done_ok}/{tracker.total_tracks} skladeb ve FLAC kvalitě"
+        profile = get_quality_profile(tracker.quality)
+        if profile.extension == "flac":
+            return f"Staženo {done_ok}/{tracker.total_tracks} skladeb ve FLAC kvalitě ({profile.short_label})"
+        return f"Staženo {done_ok}/{tracker.total_tracks} skladeb ({profile.short_label})"
 
     async def _check_batch_completion(self, batch_id: str) -> None:
         tracker = self._batches.get(batch_id)
@@ -477,6 +528,7 @@ class DownloadManager:
 
     async def _process_item(self, item_id: str) -> None:
         item = self.items[item_id]
+        profile = get_quality_profile(item.quality_override or self.settings.audio_quality)
         acquired = False
         temp_files: list[Path] = []
         try:
@@ -494,7 +546,9 @@ class DownloadManager:
                 await self._emit(item, dup_reason)
                 return
 
-            target_path = build_track_path(self.settings.output_dir, item.track)
+            target_path = build_track_path(
+                self.settings.output_dir, item.track, extension=profile.extension
+            )
             temp_dir = target_path.parent / ".flacify_tmp"
             temp_dir.mkdir(parents=True, exist_ok=True)
 
@@ -509,7 +563,12 @@ class DownloadManager:
                 await self._wait_if_paused(item_id)
                 try:
                     if source == SourceType.DEEZER:
-                        candidate = await self.deezer.resolve_stream(item.track)
+                        dz_kwargs = (
+                            {"quality": profile.id.value}
+                            if _supports_kwarg(self.deezer.resolve_stream, "quality")
+                            else {}
+                        )
+                        candidate = await self.deezer.resolve_stream(item.track, **dz_kwargs)
                         part_path = temp_dir / f"{item.id}.{candidate.extension}.part"
                         temp_files.append(part_path)
                         downloaded_raw = await self._download_http_with_resume(
@@ -518,7 +577,12 @@ class DownloadManager:
                         item.source_used = SourceType.DEEZER
                         break
                     elif source == SourceType.TIDAL:
-                        candidate = await self.tidal.resolve_stream(item.track)
+                        td_kwargs = (
+                            {"quality": profile.id.value}
+                            if _supports_kwarg(self.tidal.resolve_stream, "quality")
+                            else {}
+                        )
+                        candidate = await self.tidal.resolve_stream(item.track, **td_kwargs)
                         part_path = temp_dir / f"{item.id}.{candidate.extension}.part"
                         temp_files.append(part_path)
                         downloaded_raw = await self._download_http_with_resume(
@@ -541,11 +605,17 @@ class DownloadManager:
                             item.total_bytes = tot_bytes
                             item.progress = min(85.0, pct * 0.85)
 
+                        yt_kwargs = (
+                            {"quality": profile.id.value}
+                            if _supports_kwarg(self.ytdlp.download_audio, "quality")
+                            else {}
+                        )
                         raw_path, yt_url = await self.ytdlp.download_audio(
                             item.track,
                             temp_dir,
                             progress_cb=_yt_progress,
                             cancel_check=lambda: self._cancel_flags.get(item.id, False),
+                            **yt_kwargs,
                         )
                         if yt_url:
                             item.track.youtube_url = yt_url
@@ -584,12 +654,15 @@ class DownloadManager:
                     f"Žádný dostupný zdroj pro '{item.track.display_label}'."
                 )
 
-            # Audio conversion & 16-bit / 44.1 kHz verification
+            # Audio conversion & verification
             await self._wait_if_paused(item_id)
             item.status = DownloadStatus.CONVERTING
             item.progress = 88.0
             await self._emit(item)
-            specs = await self.audio.ensure_flac_16_441(downloaded_raw, target_path)
+            if hasattr(self.audio, "convert_to_quality"):
+                specs = await self.audio.convert_to_quality(downloaded_raw, target_path, profile.id)
+            else:
+                specs = await self.audio.ensure_flac_16_441(downloaded_raw, target_path)
 
             # Tagging & Cover Art
             await self._wait_if_paused(item_id)
@@ -597,15 +670,29 @@ class DownloadManager:
             item.progress = 95.0
             await self._emit(item)
             cover_bytes = await self._fetch_cover_cached(item.track.cover_url)
-            self.tagger.tag_flac(target_path, item.track, cover_bytes)
+            if hasattr(self.tagger, "tag_audio"):
+                self.tagger.tag_audio(target_path, item.track, cover_bytes)
+            else:
+                self.tagger.tag_flac(target_path, item.track, cover_bytes)
 
             item.output_path = str(target_path)
             item.status = DownloadStatus.COMPLETED
             item.progress = 100.0
             if not item.error_message:
-                item.error_message = (
-                    f"FLAC {specs.bit_depth or 16}-bit/{specs.sample_rate}Hz ({item.source_used})"
-                )
+                codec_label = specs.codec.upper()
+                if profile.is_lossless:
+                    item.error_message = (
+                        f"{codec_label} {specs.bit_depth or 16}-bit/{specs.sample_rate}Hz ({item.source_used})"
+                    )
+                else:
+                    kbps = (
+                        (specs.bitrate // 1000)
+                        if specs.bitrate
+                        else (profile.bitrate_kbps or 0)
+                    )
+                    item.error_message = (
+                        f"{codec_label} {kbps}kbps/{specs.sample_rate}Hz ({item.source_used})"
+                    )
 
             if self.repo is not None:
                 await self.repo.record_download(
@@ -652,7 +739,9 @@ class DownloadManager:
                     except OSError:
                         pass
                 # Clean empty .flacify_tmp directory if unused
-                target_path = build_track_path(self.settings.output_dir, item.track)
+                target_path = build_track_path(
+                    self.settings.output_dir, item.track, extension=profile.extension
+                )
                 tmp_dir = target_path.parent / ".flacify_tmp"
                 if tmp_dir.exists() and not any(tmp_dir.iterdir()):
                     try:
