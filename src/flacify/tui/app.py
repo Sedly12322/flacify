@@ -44,7 +44,11 @@ from flacify.providers.spotify import SpotifyClient
 from flacify.providers.tidal import TidalProvider
 from flacify.providers.ytdlp_provider import YtDlpProvider
 from flacify.tui.cover_art import get_cover_info
-from flacify.tui.image_widget import AlbumCoverWidget, get_graphics_protocol_label
+from flacify.tui.image_widget import (
+    AlbumCoverWidget,
+    compute_square_cell_width,
+    get_graphics_protocol_label,
+)
 from flacify.tui.modals import CoverZoomModal, FolderPickerModal
 from flacify.tui.spectrogram import render_spectrogram
 
@@ -183,8 +187,8 @@ class FlacifyApp(App[None]):
                         yield Label("Detail alba & Tracklist", classes="pane-title")
                         with Horizontal(id="album-header"):
                             yield AlbumCoverWidget(
-                                width=30,
-                                height=15,
+                                width=compute_square_cell_width(14),
+                                height=14,
                                 framed=True,
                                 id="cover-art",
                             )
@@ -700,31 +704,45 @@ class FlacifyApp(App[None]):
             )
 
         cover_bytes: bytes | None = None
-        if album.cover_url and not album.cover_url.startswith("mock://"):
-            if album.cover_url in self._cover_bytes_cache:
-                cover_bytes = self._cover_bytes_cache[album.cover_url]
-            else:
-                try:
-                    resp = await self._cover_http.get(album.cover_url)
-                    if resp.status_code == 200 and resp.content:
-                        cover_bytes = resp.content
-                        self._cover_bytes_cache[album.cover_url] = cover_bytes
-                except Exception:
-                    cover_bytes = None
+        for candidate_url in (album.cover_url, album.cover_fallback_url):
+            if not candidate_url or candidate_url.startswith("mock://"):
+                continue
+            if candidate_url in self._cover_bytes_cache:
+                cover_bytes = self._cover_bytes_cache[candidate_url]
+                break
+            try:
+                resp = await self._cover_http.get(candidate_url)
+                if resp.status_code == 200 and resp.content:
+                    cover_bytes = resp.content
+                    self._cover_bytes_cache[candidate_url] = cover_bytes
+                    break
+            except Exception:
+                continue
         self._current_cover_bytes = cover_bytes
 
         cover_info = get_cover_info(cover_bytes)
         res_line = f"{cover_info[0]}×{cover_info[1]} {cover_info[2]}" if cover_info else "Bez obrázku"
         gfx_label = get_graphics_protocol_label()
-        meta_text = (
-            f"[bold cyan]{album.title}[/bold cyan]\n"
-            f"Umělec: [bold]{album.artist}[/bold]\n"
-            f"Rok vydání: {album.resolved_year or 'Neznámý'}\n"
-            f"Počet skladeb: {album.total_tracks or len(album.tracks)}\n"
-            f"Zdroj metadat: {album.source.value}\n"
-            f"Obal alba: [green]{res_line}[/green] • [dim]{gfx_label}[/dim]"
+
+        year_str = album.resolved_year or "Neznámý"
+        if album.original_year and album.original_year != album.resolved_year:
+            year_str = f"{year_str} (původně {album.original_year})"
+        disc_str = f" • {album.total_discs} disků" if album.total_discs > 1 else ""
+
+        meta_lines = [
+            f"[bold cyan]{album.title}[/bold cyan]",
+            f"Umělec: [bold]{album.artist}[/bold]",
+            f"Rok vydání: {year_str}  •  Skladeb: {album.total_tracks or len(album.tracks)}{disc_str}",
+        ]
+        if album.genres:
+            meta_lines.append(f"Žánry: {', '.join(album.genres[:4])}")
+        pub_parts = [p for p in (album.label, album.catalog_number, album.country, album.media_format) if p]
+        if pub_parts:
+            meta_lines.append(f"Vydání: {' • '.join(pub_parts)}")
+        meta_lines.append(
+            f"Zdroj: {album.source.value}  •  Obal: [green]{res_line}[/green] ([dim]{gfx_label}[/dim])"
         )
-        self.query_one("#album-meta", Static).update(meta_text)
+        self.query_one("#album-meta", Static).update("\n".join(meta_lines))
         self.query_one("#cover-art", AlbumCoverWidget).set_cover(
             cover_bytes,
             subtitle=res_line,

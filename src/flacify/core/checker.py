@@ -50,7 +50,21 @@ def _read_flac_metadata(path: Path) -> tuple[dict[str, str], bool, str | None]:
 
     try:
         flac = FLAC(path)
-        for key in ("TITLE", "ARTIST", "ALBUM", "ALBUMARTIST", "DATE", "TRACKNUMBER", "TRACKTOTAL", "ISRC"):
+        for key in (
+            "TITLE",
+            "ARTIST",
+            "ALBUM",
+            "ALBUMARTIST",
+            "DATE",
+            "TRACKNUMBER",
+            "TRACKTOTAL",
+            "ISRC",
+            "GENRE",
+            "LABEL",
+            "CATALOGNUMBER",
+            "BARCODE",
+            "MUSICBRAINZ_ALBUMID",
+        ):
             vals = flac.get(key.lower()) or flac.get(key)
             if vals:
                 tags[key] = str(vals[0])

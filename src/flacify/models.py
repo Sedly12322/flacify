@@ -43,11 +43,22 @@ class Track(BaseModel):
     album: str = "Unknown Album"
     album_artist: str | None = None
     year: str | None = None
+    original_date: str | None = None
     track_number: int = 1
     total_tracks: int | None = None
     disc_number: int = 1
+    total_discs: int = 1
     duration_s: int = 0
     isrc: str | None = None
+    genres: list[str] = Field(default_factory=list)
+    label: str | None = None
+    catalog_number: str | None = None
+    barcode: str | None = None
+    country: str | None = None
+    media_format: str | None = None
+    mb_recording_id: str | None = None
+    mb_release_id: str | None = None
+    mb_release_group_id: str | None = None
     cover_url: str | None = None
     source: SourceType = SourceType.SPOTIFY
     spotify_url: str | None = None
@@ -68,9 +79,22 @@ class Album(BaseModel):
     title: str
     artist: str
     release_date: str | None = None
+    original_date: str | None = None
     year: str | None = None
     total_tracks: int = 0
+    total_discs: int = 1
+    genres: list[str] = Field(default_factory=list)
+    label: str | None = None
+    catalog_number: str | None = None
+    barcode: str | None = None
+    country: str | None = None
+    media_format: str | None = None
+    status: str | None = None
+    disambiguation: str | None = None
+    mb_release_id: str | None = None
+    mb_release_group_id: str | None = None
     cover_url: str | None = None
+    cover_fallback_url: str | None = None
     source: SourceType = SourceType.SPOTIFY
     external_url: str | None = None
     tracks: list[Track] = Field(default_factory=list)
@@ -81,6 +105,14 @@ class Album(BaseModel):
             return self.year[:4]
         if self.release_date and len(self.release_date) >= 4:
             return self.release_date[:4]
+        if self.original_date and len(self.original_date) >= 4:
+            return self.original_date[:4]
+        return None
+
+    @property
+    def original_year(self) -> str | None:
+        if self.original_date and len(self.original_date) >= 4:
+            return self.original_date[:4]
         return None
 
 

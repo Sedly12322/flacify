@@ -63,12 +63,34 @@ class FlacTagger:
         audio["ALBUMARTIST"] = track.album_artist or track.artist
         if track.year:
             audio["DATE"] = str(track.year)[:4]
+        if track.original_date:
+            audio["ORIGINALDATE"] = str(track.original_date)
         audio["TRACKNUMBER"] = str(track.track_number)
         if track.total_tracks:
             audio["TRACKTOTAL"] = str(track.total_tracks)
         audio["DISCNUMBER"] = str(track.disc_number)
+        if track.total_discs and track.total_discs > 1:
+            audio["DISCTOTAL"] = str(track.total_discs)
         if track.isrc:
             audio["ISRC"] = track.isrc
+        if track.genres:
+            audio["GENRE"] = [g for g in track.genres if g]
+        if track.label:
+            audio["LABEL"] = track.label
+        if track.catalog_number:
+            audio["CATALOGNUMBER"] = track.catalog_number
+        if track.barcode:
+            audio["BARCODE"] = track.barcode
+        if track.country:
+            audio["RELEASECOUNTRY"] = track.country
+        if track.media_format:
+            audio["MEDIA"] = track.media_format
+        if track.mb_release_id:
+            audio["MUSICBRAINZ_ALBUMID"] = track.mb_release_id
+        if track.mb_recording_id:
+            audio["MUSICBRAINZ_TRACKID"] = track.mb_recording_id
+        if track.mb_release_group_id:
+            audio["MUSICBRAINZ_RELEASEGROUPID"] = track.mb_release_group_id
 
         audio.clear_pictures()
         if cover_bytes:

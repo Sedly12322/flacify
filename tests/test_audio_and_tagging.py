@@ -102,10 +102,21 @@ async def test_flac_tagger_embeds_tags_and_cover_art(tmp_path: Path):
         artist="Pink Floyd",
         album="The Dark Side of the Moon",
         album_artist="Pink Floyd",
-        year="1973",
+        year="1986",
+        original_date="1973-03-24",
         track_number=4,
         total_tracks=10,
+        total_discs=2,
         isrc="GBN9Y1100083",
+        genres=["Progressive Rock", "Psychedelic Rock"],
+        label="EMI",
+        catalog_number="CP35-3017",
+        barcode="4988006000018",
+        country="JP",
+        media_format="CD",
+        mb_release_id="mb-rel-1",
+        mb_recording_id="mb-rec-4",
+        mb_release_group_id="mb-rg-1",
     )
     tagger = FlacTagger()
     tagger.tag_flac(flac_file, track, cover_bytes=buf.getvalue())
@@ -115,10 +126,21 @@ async def test_flac_tagger_embeds_tags_and_cover_art(tmp_path: Path):
     assert tagged["ARTIST"] == ["Pink Floyd"]
     assert tagged["ALBUM"] == ["The Dark Side of the Moon"]
     assert tagged["ALBUMARTIST"] == ["Pink Floyd"]
-    assert tagged["DATE"] == ["1973"]
+    assert tagged["DATE"] == ["1986"]
+    assert tagged["ORIGINALDATE"] == ["1973-03-24"]
     assert tagged["TRACKNUMBER"] == ["4"]
     assert tagged["TRACKTOTAL"] == ["10"]
+    assert tagged["DISCTOTAL"] == ["2"]
     assert tagged["ISRC"] == ["GBN9Y1100083"]
+    assert tagged["GENRE"] == ["Progressive Rock", "Psychedelic Rock"]
+    assert tagged["LABEL"] == ["EMI"]
+    assert tagged["CATALOGNUMBER"] == ["CP35-3017"]
+    assert tagged["BARCODE"] == ["4988006000018"]
+    assert tagged["RELEASECOUNTRY"] == ["JP"]
+    assert tagged["MEDIA"] == ["CD"]
+    assert tagged["MUSICBRAINZ_ALBUMID"] == ["mb-rel-1"]
+    assert tagged["MUSICBRAINZ_TRACKID"] == ["mb-rec-4"]
+    assert tagged["MUSICBRAINZ_RELEASEGROUPID"] == ["mb-rg-1"]
     assert len(tagged.pictures) == 1
     assert tagged.pictures[0].type == 3
     assert tagged.pictures[0].mime == "image/jpeg"

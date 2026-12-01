@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image as PILImage
+from PIL import ImageOps
 from textual.app import ComposeResult
 from textual.containers import Container
 from textual.widgets import Static
@@ -90,6 +91,27 @@ def get_graphics_protocol_label(protocol: str | None = None) -> str:
     if proto == "sixel":
         return "Sixel HD"
     return "Unicode (Half-block)"
+
+
+def _square_crop(img: PILImage.Image) -> PILImage.Image:
+    """Center-crop non-square images to a true 1:1 square without downscaling."""
+    if img.width == img.height:
+        return img
+    side = min(img.width, img.height)
+    return ImageOps.fit(img, (side, side), method=PILImage.Resampling.LANCZOS)
+
+
+def compute_square_cell_width(height_cells: int) -> int:
+    """Compute terminal column count matching `height_cells` in physical pixel height."""
+    try:
+        from textual_image._terminal import get_cell_size
+
+        cell = get_cell_size()
+        if cell.width > 0 and cell.height > 0:
+            return max(4, round(height_cells * (cell.height / cell.width)))
+    except Exception:
+        pass
+    return max(4, height_cells * 2)
 
 
 def open_cover_externally(image_bytes: bytes, title: str = "cover") -> Path:
@@ -191,7 +213,12 @@ class AlbumCoverWidget(Container):
         if image_bytes and self._gfx_widget is not None and self.protocol in {"tgp", "sixel"}:
             try:
                 with PILImage.open(io.BytesIO(image_bytes)) as opened:
-                    pil_img = opened.convert("RGB")
+                    pil_img = _square_crop(opened.convert("RGB"))
+                sq_w = compute_square_cell_width(self.art_height)
+                self.styles.width = sq_w
+                self.styles.height = self.art_height
+                self._gfx_widget.styles.width = sq_w
+                self._gfx_widget.styles.height = self.art_height
                 self.current_pil_image = pil_img
                 self._gfx_widget.image = pil_img
                 self._gfx_widget.display = True
@@ -203,6 +230,8 @@ class AlbumCoverWidget(Container):
                 logger.debug("HD cover rendering failed, falling back to half-block: %s", exc)
 
         # Fallback or placeholder
+        self.styles.width = "auto"
+        self.styles.height = "auto"
         self.current_pil_image = None
         self.has_hd_image = False
         if self._gfx_widget is not None:

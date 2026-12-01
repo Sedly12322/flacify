@@ -43,6 +43,8 @@ def _merge_album(primary: Album, secondary: Album) -> Album:
         winner.year = donor.year
     if not winner.release_date and donor.release_date:
         winner.release_date = donor.release_date
+    if not winner.original_date and donor.original_date:
+        winner.original_date = donor.original_date
     if not winner.cover_url and donor.cover_url:
         winner.cover_url = donor.cover_url
     elif (
@@ -51,8 +53,27 @@ def _merge_album(primary: Album, secondary: Album) -> Album:
         and donor.cover_url
     ):
         winner.cover_url = donor.cover_url
+    if not winner.cover_fallback_url and donor.cover_fallback_url:
+        winner.cover_fallback_url = donor.cover_fallback_url
     if donor.total_tracks > winner.total_tracks:
         winner.total_tracks = donor.total_tracks
+    if donor.total_discs > winner.total_discs:
+        winner.total_discs = donor.total_discs
+    if not winner.genres and donor.genres:
+        winner.genres = list(donor.genres)
+    for attr in (
+        "label",
+        "catalog_number",
+        "barcode",
+        "country",
+        "media_format",
+        "status",
+        "disambiguation",
+        "mb_release_id",
+        "mb_release_group_id",
+    ):
+        if not getattr(winner, attr) and getattr(donor, attr):
+            setattr(winner, attr, getattr(donor, attr))
     if not winner.tracks and donor.tracks:
         winner.tracks = donor.tracks
     return winner
@@ -298,6 +319,39 @@ class SearchService:
             full_album = await self.deezer.get_album(album.id)
         elif album.source == SourceType.MUSICBRAINZ and self.musicbrainz is not None:
             full_album = await self.musicbrainz.get_album(album.id)
+
+        # Preserve any cross-provider enriched metadata (e.g. MusicBrainz genres/label merged in multi mode)
+        if full_album is not album:
+            if not full_album.genres and album.genres:
+                full_album.genres = list(album.genres)
+            for attr in (
+                "original_date",
+                "label",
+                "catalog_number",
+                "barcode",
+                "country",
+                "media_format",
+                "mb_release_id",
+                "mb_release_group_id",
+                "cover_fallback_url",
+            ):
+                if not getattr(full_album, attr) and getattr(album, attr):
+                    setattr(full_album, attr, getattr(album, attr))
+            for t in full_album.tracks:
+                if not t.genres and full_album.genres:
+                    t.genres = list(full_album.genres)
+                for attr in (
+                    "original_date",
+                    "label",
+                    "catalog_number",
+                    "barcode",
+                    "country",
+                    "media_format",
+                    "mb_release_id",
+                    "mb_release_group_id",
+                ):
+                    if not getattr(t, attr) and getattr(full_album, attr):
+                        setattr(t, attr, getattr(full_album, attr))
 
         if self.repo is not None and full_album.tracks:
             await self.repo.set_cached_metadata(entity_key, "album", full_album)

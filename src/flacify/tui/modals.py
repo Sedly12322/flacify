@@ -15,6 +15,7 @@ from textual.widgets import Button, DirectoryTree, Input, Label, Static
 from flacify.tui.cover_art import get_cover_info
 from flacify.tui.image_widget import (
     AlbumCoverWidget,
+    compute_square_cell_width,
     get_graphics_protocol_label,
     open_cover_externally,
 )
@@ -129,11 +130,11 @@ class CoverZoomModal(ModalScreen[None]):
             f"{res_info} • {gfx_label}"
         )
 
-        # Clamp size cleanly to terminal viewport without line wrapping
+        # Clamp size cleanly to terminal viewport keeping true 1:1 square proportions
         term_w = self.app.size.width if self.app else 120
         term_h = self.app.size.height if self.app else 38
-        art_w = min(44, max(24, term_w - 30))
         art_h = min(18, max(10, term_h - 16))
+        art_w = min(compute_square_cell_width(art_h), max(20, term_w - 28))
 
         with Vertical(id="cover-modal-box"):
             cover_widget = AlbumCoverWidget(

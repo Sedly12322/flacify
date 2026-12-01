@@ -97,9 +97,20 @@ async def test_musicbrainz_provider_search_and_get_album():
                     {
                         "id": "mb-dsotm-1",
                         "title": "The Dark Side of the Moon",
-                        "date": "1973-03-24",
+                        "date": "1986",
+                        "country": "JP",
+                        "barcode": "4988006000018",
+                        "status": "Official",
                         "track-count": 10,
                         "artist-credit": [{"name": "Pink Floyd"}],
+                        "release-group": {
+                            "id": "rg-dsotm",
+                            "first-release-date": "1973-03-24",
+                        },
+                        "label-info": [
+                            {"catalog-number": "CP35-3017", "label": {"name": "EMI"}}
+                        ],
+                        "media": [{"format": "CD", "track-count": 10}],
                     }
                 ]
             },
@@ -111,11 +122,27 @@ async def test_musicbrainz_provider_search_and_get_album():
             json={
                 "id": "mb-dsotm-1",
                 "title": "The Dark Side of the Moon",
-                "date": "1973-03-24",
+                "date": "1986",
+                "country": "JP",
+                "barcode": "4988006000018",
+                "status": "Official",
                 "artist-credit": [{"name": "Pink Floyd"}],
+                "release-group": {
+                    "id": "rg-dsotm",
+                    "first-release-date": "1973-03-24",
+                    "genres": [
+                        {"name": "progressive rock", "count": 12},
+                        {"name": "psychedelic rock", "count": 8},
+                    ],
+                },
+                "label-info": [
+                    {"catalog-number": "CP35-3017", "label": {"name": "EMI"}}
+                ],
+                "cover-art-archive": {"front": False},
                 "media": [
                     {
                         "position": 1,
+                        "format": "CD",
                         "tracks": [
                             {
                                 "id": "tr1",
@@ -136,12 +163,31 @@ async def test_musicbrainz_provider_search_and_get_album():
         res = await mb.search("Pink Floyd The Dark Side of the Moon")
         assert res.source == SourceType.MUSICBRAINZ
         assert len(res.albums) == 1
-        assert res.albums[0].resolved_year == "1973"
+        assert res.albums[0].resolved_year == "1986"
+        assert res.albums[0].original_year == "1973"
+        assert res.albums[0].label == "EMI"
+        assert res.albums[0].catalog_number == "CP35-3017"
         assert res.albums[0].cover_url == "https://coverartarchive.org/release/mb-dsotm-1/front-500"
+        assert (
+            res.albums[0].cover_fallback_url
+            == "https://coverartarchive.org/release-group/rg-dsotm/front-500"
+        )
 
         full = await mb.get_album("mb-dsotm-1")
         assert len(full.tracks) == 1
+        assert full.genres == ["Progressive Rock", "Psychedelic Rock"]
+        assert full.label == "EMI"
+        assert full.catalog_number == "CP35-3017"
+        assert full.barcode == "4988006000018"
+        assert full.country == "JP"
+        assert full.media_format == "CD"
+        assert full.mb_release_id == "mb-dsotm-1"
+        assert full.mb_release_group_id == "rg-dsotm"
+        assert full.cover_url == "https://coverartarchive.org/release-group/rg-dsotm/front-500"
         assert full.tracks[0].isrc == "GBN9Y1100076"
+        assert full.tracks[0].genres == ["Progressive Rock", "Psychedelic Rock"]
+        assert full.tracks[0].mb_recording_id == "rec1"
+        assert full.tracks[0].label == "EMI"
         assert full.tracks[0].duration_s == 90
     finally:
         await mb.close()
