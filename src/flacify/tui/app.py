@@ -858,8 +858,24 @@ class FlacifyApp(App[None]):
         if not self._selected_track:
             self.notify("Vyberte skladbu z tracklistu.", severity="warning")
             return
+        track = self._selected_track.model_copy(deep=True)
+        if self._selected_album:
+            if not track.album or track.album == "Unknown Album":
+                track.album = self._selected_album.title
+            if not track.album_artist:
+                track.album_artist = self._selected_album.artist
+            if not track.year:
+                track.year = self._selected_album.resolved_year
+            if not track.cover_url:
+                track.cover_url = self._selected_album.cover_url
+            if not track.total_tracks:
+                track.total_tracks = (
+                    self._selected_album.total_tracks
+                    or len(self._selected_album.tracks)
+                    or None
+                )
         await self.downloader.enqueue_track(
-            self._selected_track, quality=self.settings.audio_quality
+            track, quality=self.settings.audio_quality
         )
         self._refresh_queue_table()
         self.query_one(TabbedContent).active = "queue-tab"
